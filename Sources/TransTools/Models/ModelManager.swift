@@ -1,3 +1,4 @@
+import SharedCore
 import Foundation
 import Combine
 import AppKit
@@ -42,7 +43,7 @@ final class VieNeuModelAdapter: ModelAdapter {
     let modelID = "vieneu-v3-turbo"
     var directory: URL { ExternalTTSModel.vieneu.directory }
     var installed: Bool { ExternalTTSModel.vieneu.isInstalled }
-    var operationState: AIModelInstallationState? { ExternalTTSModelManager.shared.installing == .vieneu ? .installing : ExternalTTSModelManager.shared.lastError.map { .failed($0) } }
+    var operationState: AIModelInstallationState? { ExternalTTSModelManager.shared.installing == .vieneu ? .installing : ExternalTTSModelManager.shared.error(for: .vieneu).map { .failed($0) } }
     func install() { ExternalTTSModelManager.shared.install(.vieneu) }
     func cancelAndWait() async { await ExternalTTSModelManager.shared.cancelAndWait() }
     func release() async { await ExternalTTSSession.shared.releaseAndWait() }
@@ -100,8 +101,9 @@ final class ModelManager: NSObject, ObservableObject, AVAudioPlayerDelegate {
     var inUse: Bool {
         working || packTask != nil || testingModel != nil || previewPlaying || TTSService.shared.isSpeaking || TTSEngineRouter.shared.isProcessing || MenuBarManager.shared.meetingRunning || ConversationController.shared.active || PersonalVoiceManager.shared.processing || PersonalVoiceManager.shared.recording
     }
+    /// Also true while Qwen installs: it has no adapter, but only one install may run at a time.
     var installing: Bool {
-        adapters.values.contains { adapter in
+        ExternalTTSModelManager.shared.installing != nil || adapters.values.contains { adapter in
             guard let state = adapter.operationState else { return false }
             if case .failed = state { return false }
             return true

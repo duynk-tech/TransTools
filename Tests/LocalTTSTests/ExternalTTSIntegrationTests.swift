@@ -1,5 +1,6 @@
 import XCTest
 @testable import TransTools
+@testable import SharedCore
 
 /// Opt-in real model tests; never download models or change user preferences.
 final class ExternalTTSIntegrationTests: XCTestCase {

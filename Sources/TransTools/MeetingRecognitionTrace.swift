@@ -16,6 +16,12 @@ final class MeetingRecognitionTrace: @unchecked Sendable {
         let final: Bool
         var elapsed: Double = 0
         var words: [Word] = []
+        /// Latency milestones (phase `latency-*`): timestamps only, no audio or text.
+        var streamRole: String?
+        var latency: CaptionLatency?
+        /// Echo decisions (phase `echo`): thresholds in use and the outcome, no text.
+        var echoThresholds: String?
+        var echoDecision: String?
     }
     private let url: URL
     var destination: URL { url }

@@ -1,5 +1,6 @@
 import XCTest
 @testable import TransTools
+@testable import SharedCore
 
 final class CaptionPresentationPolicyTests: XCTestCase {
     func testLongMeetingInspectsOnlyRecentReadyTranslations() {
@@ -30,6 +31,19 @@ final class CaptionPresentationPolicyTests: XCTestCase {
     func testReopeningGoesToLatestCompletedSentence() {
         let rows = entries([true, true, false])
         XCTAssertEqual(CaptionPresentationPolicy.nextIndex(in: rows, currentID: nil), 1)
+    }
+    func testBacklogAppliesAcrossMergedStreams() {
+        // Partner and me rows interleave in the merged list; the backlog counts both.
+        var rows: [Caption] = []
+        for (start, role) in [(0.0, MeetingStreamRole.partner), (1, .me), (2, .partner), (3, .me), (4, .partner), (5, .me)] {
+            var row = Caption(id: UUID(), start: start, end: start + 1, original: "x", streamRole: role)
+            row.vietnamese = "y"
+            MeetingStreamCoordinator.insert(row, into: &rows)
+        }
+        let next = CaptionPresentationPolicy.nextIndex(in: rows, currentID: rows[0].id, maximumBacklog: 3,
+            id: { $0.id }, ready: { !$0.vietnamese.isEmpty })
+        XCTAssertEqual(next, 3)
+        XCTAssertEqual(rows[3].streamRole, .me)
     }
     func testNewMeetingCannotDisplayPreviousSessionID() {
         let rows = entries([false, false])

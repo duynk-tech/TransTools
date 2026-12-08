@@ -62,7 +62,7 @@ final class PersonalVoiceManager: NSObject, ObservableObject, AVAudioRecorderDel
     }
     func generateScript() {
         guard !recording, !processing, !checkingSpeech, !generatingScript else { return }
-        guard let ai = MenuBarManager.shared.voiceScriptAI else {
+        guard AIRouter.isAnyModelReady else {
             status = "Chưa cấu hình AI. Bạn vẫn có thể đọc đoạn mẫu có sẵn."; return
         }
         generatingScript = true; status = "AI đang chuẩn bị đoạn đọc mẫu…"
@@ -76,7 +76,7 @@ final class PersonalVoiceManager: NSObject, ObservableObject, AVAudioRecorderDel
                 Chủ đề đời sống nhẹ nhàng, không tên riêng, số, viết tắt, lời quảng cáo hoặc nội dung nhạy cảm.
                 Chỉ trả về đoạn văn, không tiêu đề, không Markdown hay giải thích.
                 """
-                let text = try await AITransport.complete(prompt: request, provider: ai.provider, model: ai.model, key: ai.key, timeout: 20)
+                let text = try await AI.complete(request, task: .quick, timeout: 20)
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 try Task.checkCancellation()
                 guard Self.validScript(text) else { status = "Đoạn AI chưa phù hợp thời lượng. Giữ mẫu hiện tại; bạn có thể thử lại."; return }

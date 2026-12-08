@@ -1,5 +1,6 @@
 import XCTest
 @testable import TransTools
+@testable import SharedCore
 
 final class LanguageVoicePreferencesTests: XCTestCase {
     func testLanguageOverridesAreIndependentAndNormalizeRegions() {

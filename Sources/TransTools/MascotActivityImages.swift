@@ -36,8 +36,7 @@ import AppKit
 @MainActor enum MascotResourceImages {
     static let images: [String: NSImage] = {
         var result: [String: NSImage] = [:]
-        for name in ["AppIcon", "Mini", "Mascot3D", "MascotSeedling", "MascotBody", "MascotLegLeft",
-                     "MascotLegRight", "MascotSleeping", "MascotWriting", "MascotBack", "MascotWalking"] {
+        for name in ["AppIcon", "Mini", "Mascot3D", "MascotSeedling"] {
             if let url = Bundle.main.url(forResource: name, withExtension: "png"),
                let data = try? Data(contentsOf: url), let image = NSImage(data: data) {
                 result[name] = image
@@ -45,11 +44,18 @@ import AppKit
         }
         return result
     }()
-    static func preload() {
-        _ = images
-        _ = MascotActivityImages.images
-        _ = MascotSpriteLibrary.angles
-        _ = MascotSpriteLibrary.walkRight
-        _ = MascotSpriteLibrary.walkLeft
+    /// Warm only core mascot images asynchronously when the floating mascot is actually visible.
+    /// Avoids blocking `MeetingModel.init()` on the main thread with ~50 MB of disk I/O at launch.
+    static func preloadIfNeeded(conserving: Bool) {
+        guard !conserving else { return }
+        Task(priority: .utility) {
+            await MainActor.run {
+                _ = images
+            }
+            try? await Task.sleep(for: .milliseconds(250))
+            await MainActor.run {
+                _ = MascotActivityImages.images
+            }
+        }
     }
 }

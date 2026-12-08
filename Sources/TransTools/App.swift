@@ -7,6 +7,7 @@ import CoreGraphics
 import UniformTypeIdentifiers
 import Combine
 import ServiceManagement
+import SharedCore
 #if canImport(Translation)
 import Translation
 #endif
@@ -24,13 +25,30 @@ struct Caption: Identifiable, Equatable {
     var translationSource: String? = nil
     var translationRevision: Int? = nil
     var sourceRevision = 0
+    /// nil only for captions restored from single-stream notebooks.
+    var streamRole: MeetingStreamRole? = nil
+    var state: CaptionLifecycle = .partial
+    /// Microphone caption judged to be speaker echo: hidden from live subtitles, kept in the record.
+    var echoSuspected = false
+    var latency: CaptionLatency? = nil
 
     var record: CaptionRecord {
         CaptionRecord(id: id, start: start, end: end, original: original, vietnamese: vietnamese,
             sourceLanguage: sourceLanguage, targetLanguage: targetLanguage,
             translationProvider: translationProvider, translationModel: translationModel,
-            sourceRevision: sourceRevision, translationSource: translationSource, translationRevision: translationRevision)
+            sourceRevision: sourceRevision, translationSource: translationSource, translationRevision: translationRevision,
+            streamRole: streamRole, echoSuspected: echoSuspected ? true : nil, latency: latency)
     }
+}
+
+/// data-model.md `Caption.state`: only moves forward. `locked` = finalized and its final
+/// translation shown; only the user may change it afterwards.
+enum CaptionLifecycle: Int, Comparable, Sendable {
+    case partial
+    case finalized
+    case locked
+
+    static func < (lhs: CaptionLifecycle, rhs: CaptionLifecycle) -> Bool { lhs.rawValue < rhs.rawValue }
 }
 
 var appVersionDisplay: String {
@@ -38,6 +56,29 @@ var appVersionDisplay: String {
         return "v\(version)"
     }
     return "v1.3.1"
+}
+
+/// Centralized idle & low-impact resource policy for animations, timers, and inactive heavy studio tabs.
+enum AppPerformancePolicy {
+    /// Heavy tabs released when switching away so live caption updates (up to ~16 Hz)
+    /// do not re-evaluate hidden SwiftUI view trees in the background.
+    /// Tab 0 (Meeting) and Tab 2 (Quick Translate) remain warm in normal mode.
+    static let heavyStudioTabs: Set<Int> = [1, 3, 4, 5, 6]
+
+    static func isConserving(
+        ecoMode: Bool,
+        lowPowerMode: Bool = ProcessInfo.processInfo.isLowPowerModeEnabled,
+        thermalState: ProcessInfo.ThermalState = ProcessInfo.processInfo.thermalState
+    ) -> Bool {
+        ecoMode || lowPowerMode || thermalState == .serious || thermalState == .critical
+    }
+
+    static func tabsToRetain(visited: Set<Int>, activeTab: Int, ecoMode: Bool) -> Set<Int> {
+        if ecoMode {
+            return [activeTab]
+        }
+        return visited.filter { $0 == activeTab || !heavyStudioTabs.contains($0) }
+    }
 }
 
 // MARK: - Meeting Session Notebook Records & Persistence
@@ -178,6 +219,8 @@ enum AppPermissionType {
 }
 
 @MainActor final class MeetingModel: ObservableObject {
+    /// Which translated sentences of each caption have been read aloud.
+    var liveSpeech = LiveSpeechPlanner()
     static weak var shared: MeetingModel?
     @Published var lastDeletedNotebookSession: MeetingSession?
     @Published var lastDeletedNotebookSessions: [MeetingSession] = []
@@ -194,6 +237,20 @@ enum AppPermissionType {
     @Published var key = ""
 
     // AI Meeting Co-Pilot (Phân tích ngữ cảnh & gợi ý câu trả lời tiếng Anh khi giao tiếp)
+    /// Meeting terminology, one rule per line: `term = translation` or a bare term to keep.
+    /// Structured meeting glossary (FR-023). Saving also writes `meetingGlossary` back in the
+    /// legacy text form used by AI prompts and older releases.
+    @Published var glossary: MeetingGlossary = MeetingGlossary.load() {
+        didSet {
+            guard glossary != oldValue else { return }
+            glossary.save()
+            let text = glossary.legacyText()
+            if meetingGlossary != text { meetingGlossary = text }
+        }
+    }
+    @Published var meetingGlossary: String = UserDefaults.standard.string(forKey: "TransTools_MeetingGlossary") ?? "" {
+        didSet { UserDefaults.standard.set(meetingGlossary, forKey: "TransTools_MeetingGlossary") }
+    }
     @Published var coPilotProvider: AIProvider = .gemini
     @Published var coPilotModel: String = AIProvider.gemini.defaultModel
     @Published var coPilotKey: String = ""
@@ -207,10 +264,8 @@ enum AppPermissionType {
         }
     }
     @Published var mascotStyle: String = {
-        let defaults = UserDefaults.standard
-        // Seedly is now the single 3D mascot identity throughout the app.
-        defaults.set("sprite", forKey: "MascotStyle")
-        return "sprite"
+        let saved = UserDefaults.standard.string(forKey: "MascotStyle") ?? "sprite"
+        return (saved == "pixel" || MascotSpecies(rawValue: saved) != nil) ? saved : "sprite"
     }() {
         didSet {
             UserDefaults.standard.set(mascotStyle, forKey: "MascotStyle")
@@ -222,13 +277,6 @@ enum AppPermissionType {
     }() {
         didSet {
             UserDefaults.standard.set(mascotIdleActivity.rawValue, forKey: "MascotIdleActivity")
-            if mascotIdleActivity == .strolling {
-                if !isDockWalkEnabled {
-                    isDockWalkEnabled = true
-                }
-            } else if isDockWalkEnabled && mascotIdleActivity != .auto {
-                isDockWalkEnabled = false
-            }
         }
     }
 
@@ -251,6 +299,22 @@ enum AppPermissionType {
                 let name = candidate == provider ? modelName : candidate == coPilotProvider ? coPilotModel : UserDefaults.standard.string(forKey: "AIModel_\(candidate.rawValue)") ?? candidate.defaultModel
                 return (candidate, name, candidateKey)
             }
+        }
+        return nil
+    }
+
+    /// Keyed AI when configured, otherwise the free on-device Apple Intelligence model.
+    /// For features that generate text (summaries, notes, chat, scripts); translation keeps
+    /// using `configuredAI` because free translators beat a small on-device model there.
+    var generativeAI: (provider: AIProvider, model: String, key: String)? {
+        if let ai = configuredAI { return ai }
+        return AppleOnDeviceModel.isAvailable ? (.onDevice, "on-device", "") : nil
+    }
+
+    /// Why AI features are locked, or nil when `generativeAI` / `AIRouter` is available.
+    var generativeAILockReason: String? {
+        if case .locked(let reason) = AIRouter.availability(for: .smart) {
+            return reason
         }
         return nil
     }
@@ -283,7 +347,7 @@ enum AppPermissionType {
     // Sample arrival must not invalidate the entire dashboard four times a second.
     // Signal views read the timestamp on their own timeline; only first arrival
     // changes the waiting screen.
-    var audioMeter: AudioLevelMeter { speech.audioMeter }
+    var audioMeter: AudioLevelMeter { primaryPipeline.speech.audioMeter }
     var lastAudio: Date?
     @Published private(set) var hasReceivedAudio = false
     private func noteAudioArrival(_ date: Date) {
@@ -291,16 +355,45 @@ enum AppPermissionType {
         if !hasReceivedAudio { hasReceivedAudio = true }
     }
 
-    private var translatedOriginal: [UUID: String] = [:]
-    private var sessionFinalizedWordsCount: Int = 0
-    private var sessionFinalizedPrefix: String = ""
-    private var immediateTranslationRequested: Bool = false
     private var finishingMeeting = false
     private var checkpointTask: Task<Void, Never>?
     private var recordingSourceName = ""
-    private var lastRawRecognizedText: String = ""
-    private var captionCommitTask: Task<Void, Never>?
-    private var recognitionSessionStarted: Date = Date()
+
+    // Meeting streams (specs/001-realtime-en-vi-translation). Each pipeline owns its
+    // capture, recognizer and translation queue; captions stay merged in `captions`.
+    let pipelines: [MeetingStreamRole: MeetingStreamPipeline] = [
+        .partner: MeetingStreamPipeline(role: .partner, config: MeetingStreamConfig.load(.partner)),
+        .me: MeetingStreamPipeline(role: .me, config: MeetingStreamConfig.load(.me))
+    ]
+    /// Roles running in the current (or last) meeting.
+    private(set) var activeRoles: [MeetingStreamRole] = [.partner]
+    /// Stream used for the single-source meeting: the microphone source is the user's own voice.
+    var primaryRole: MeetingStreamRole { source == MeetingStreamConfig.microphoneSource ? .me : .partner }
+    var primaryPipeline: MeetingStreamPipeline { pipelines[primaryRole]! }
+    var activePipelines: [MeetingStreamPipeline] { activeRoles.compactMap { pipelines[$0] } }
+    /// FR-008: also caption the user's own microphone (Tôi) next to the partner's audio.
+    @Published var meStreamEnabled: Bool = MeetingStreamConfig.load(.me).enabled {
+        didSet {
+            guard let pipeline = pipelines[.me] else { return }
+            var config = pipeline.config
+            config.enabled = meStreamEnabled
+            pipeline.update(config: config)
+            config.save()
+        }
+    }
+    /// Both streams are running now.
+    var isTwoStreamMeeting: Bool { activeRoles.count > 1 }
+    /// The meeting started with both streams: captions keep their speaker labels even if one stops.
+    @Published private(set) var showsStreamLabels = false
+    /// Pre-start checks (contracts/meeting-ui.md §1); refreshed by `refreshReadiness()`.
+    @Published private(set) var readinessFacts = MeetingReadinessFacts(screenCaptureAllowed: true, microphoneAllowed: true,
+        speechAllowed: true, onDeviceLocales: [], missingPacks: [])
+    /// FR-019: the floating subtitles keep the sentence on screen while capture continues.
+    @Published var subtitlePinned = false
+    /// Review mode: also list captions hidden as speaker echo (contracts/meeting-ui.md §2).
+    @Published var showsFilteredCaptions = false
+    /// FR-016: latency warning per stream, with hysteresis.
+    @Published private(set) var latencyWarnings: [MeetingStreamRole: LatencyWarningState] = [:]
 
     // Ergonomics & Health Assistant (Nhắc nhở nghỉ ngơi, uống nước khi họp kéo dài)
     @Published var healthReminderMinutes: Int = {
@@ -331,9 +424,9 @@ enum AppPermissionType {
     }() {
         didSet {
             UserDefaults.standard.set(targetLanguage.rawValue, forKey: "TargetLanguage")
-            translatedOriginal.removeAll()
+            primaryPipeline.setLanguages(source: sourceLanguage, target: targetLanguage)
             if running && subtitleMode != .originalOnly {
-                scheduleTranslation(id: currentID, text: "", immediate: true)
+                primaryPipeline.requestImmediateTranslationOfLiveCaption()
             }
         }
     }
@@ -346,7 +439,7 @@ enum AppPermissionType {
         didSet {
             UserDefaults.standard.set(subtitleMode.rawValue, forKey: "SubtitleDisplayMode")
             if subtitleMode != .originalOnly && running {
-                scheduleTranslation(id: currentID, text: "", immediate: true)
+                activePipelines.forEach { $0.requestImmediateTranslationOfLiveCaption() }
             }
         }
     }
@@ -367,50 +460,51 @@ enum AppPermissionType {
         // `LiveSpeech.start` already rotates its recognition task while retaining
         // the recent audio ring and pending buffers. Calling `stop` here erased
         // that audio and made an in-progress phrase appear to vanish.
-        preserveCaptionBeforeRecognitionRestart()
-        recognitionSessionStarted = Date()
-        sessionFinalizedWordsCount = 0
-        sessionFinalizedPrefix = ""
+        primaryPipeline.setLanguages(source: sourceLanguage, target: targetLanguage)
         do {
-            try speech.start(localeIdentifier: sourceLanguage.speechLocale)
+            try primaryPipeline.restartRecognition()
             status = "Đang nhận diện [\(sourceLanguage.displayName)] ➔ Dịch sang [\(targetLanguage.displayName)]..."
         } catch {
             await fail(error)
         }
     }
     private var suggestionTask: Task<Void, Never>?
-    private let capture = AudioCapture()
-    private let speech = LiveSpeech()
-    private(set) var currentID = UUID()
+    /// Live caption of the single-source stream.
+    var currentID: UUID { primaryPipeline.currentID }
+    func isLiveCaption(_ id: UUID) -> Bool { activePipelines.contains { $0.currentID == id } }
     private var started = Date()
     private var recordingSessionID = UUID()
     @Published var liveTranslationPacing: LiveTranslationPacing = LiveTranslationPacing(rawValue: UserDefaults.standard.string(forKey: "LiveTranslationPacing") ?? "balanced") ?? .balanced {
         didSet { UserDefaults.standard.set(liveTranslationPacing.rawValue, forKey: "LiveTranslationPacing") }
     }
-    private var translationTask: Task<Void, Never>?
+    /// FR-006 "dịch sớm": translate the sentence still being spoken. On by default (data-model.md).
+    @Published var earlyTranslation: Bool = {
+        SubtitleDisplayPreferences.applyEarlyTranslationDefault()
+        return SubtitleDisplayPreferences.load().earlyTranslation
+    }() {
+        didSet { UserDefaults.standard.set(earlyTranslation, forKey: "TransTools_EarlyTranslation") }
+    }
 
     func hasCurrentTranslation(for caption: Caption) -> Bool {
-        translatedOriginal[caption.id] == caption.original && !caption.vietnamese.isEmpty
+        let role = caption.streamRole ?? primaryRole
+        return pipelines[role]?.hasCurrentTranslation(for: caption) ?? false
     }
     private var rotationTask: Task<Void, Never>?
     private var session = UUID()
     private var activeKey = ""
-    private var lastAudioUpdateTime: Date = .distantPast
-    private var speechRotationTail = ""
-    private var speechContinuation = ""
-    private var lastRecognitionUpdate = Date.distantPast
     private var overlay: NSWindow?
 
     @Published var storageError: String?
     @Published var pendingConversationID: UUID?
-    @Published var selectedDashboardTab: Int = UserDefaults.standard.object(forKey: "SelectedDashboardTab") as? Int ?? 0 {
-        didSet { UserDefaults.standard.set(selectedDashboardTab, forKey: "SelectedDashboardTab") }
-    }
     @Published var selectedNotebookTab: Int = UserDefaults.standard.object(forKey: "SelectedNotebookTab") as? Int ?? 0 {
         didSet { UserDefaults.standard.set(selectedNotebookTab, forKey: "SelectedNotebookTab") }
     }
     @Published var selectedSettingsSection: Int = UserDefaults.standard.object(forKey: "SelectedSettingsSection") as? Int ?? 0 {
         didSet { UserDefaults.standard.set(selectedSettingsSection, forKey: "SelectedSettingsSection") }
+    }
+    /// The settings page on screen (chosen in the drill-down sidebar).
+    @Published var activeSettingsSection: Int = UserDefaults.standard.object(forKey: "ActiveSettingsSection") as? Int ?? 0 {
+        didSet { UserDefaults.standard.set(activeSettingsSection, forKey: "ActiveSettingsSection") }
     }
     @Published var showSettingsSheet: Bool = false
     @Published var showAboutSheet: Bool = false
@@ -421,7 +515,6 @@ enum AppPermissionType {
         guard mascotInSubtitleHUD != visible else { return }
         mascotInSubtitleHUD = visible
         if visible {
-            stopDockWalking()
             mascotWindow?.orderOut(nil)
             mascotWindow?.contentView = nil
         } else if isFloatingMascotVisible {
@@ -500,7 +593,7 @@ enum AppPermissionType {
     }
 
     init() {
-        MascotResourceImages.preload()
+        AIRouter.migrateLegacyChoicesIfNeeded()
         // Subtitle translation defaults to Apple; latency depends on model readiness and text length.
         let savedProviderRaw = UserDefaults.standard.string(forKey: "AIProvider") ?? "apple"
         let initialProvider = AIProvider(rawValue: savedProviderRaw) ?? .apple
@@ -527,51 +620,7 @@ enum AppPermissionType {
         self.coPilotModel = savedCoPilotModel
         self.availableCoPilotModels = initialCoPilot.defaultModels
 
-        capture.onAudio = { [weak self] sample in
-            guard let self else { return }
-            self.speech.append(sample)
-            let now = Date()
-            if now.timeIntervalSince(self.lastAudioUpdateTime) > 0.25 {
-                self.lastAudioUpdateTime = now
-                Task { @MainActor [weak self] in self?.noteAudioArrival(now) }
-            }
-        }
-        capture.onMicrophone = { [weak self] buffer in
-            guard let self else { return }
-            self.speech.append(buffer)
-            let now = Date()
-            if now.timeIntervalSince(self.lastAudioUpdateTime) > 0.25 {
-                self.lastAudioUpdateTime = now
-                Task { @MainActor [weak self] in self?.noteAudioArrival(now) }
-            }
-        }
-        capture.onError = { [weak self] error in
-            Task { @MainActor in await self?.fail(error) }
-        }
-        speech.onTimedResult = { [weak self] text, final, words, generation in
-            guard let self else { return }
-            Task { @MainActor [weak self] in
-                guard let self, self.speech.currentGeneration == generation else { return }
-                self.receive(text, final: final, timedWords: words)
-            }
-        }
-        speech.onSessionEndedOrTimeout = { [weak self] in
-            guard let self else { return }
-            let generation = self.speech.currentGeneration
-            Task { @MainActor [weak self] in
-                guard let self, self.speech.currentGeneration == generation else { return }
-                self.handleSpeechSessionEndedOrTimeout()
-            }
-        }
-        speech.onError = { [weak self] error in
-            guard let self else { return }
-            let generation = self.speech.currentGeneration
-            Task { @MainActor [weak self] in
-                guard let self, !self.finishingMeeting,
-                      self.speech.currentGeneration == generation else { return }
-                await self.fail(error)
-            }
-        }
+        for pipeline in pipelines.values { pipeline.host = self }
         Task { [weak self] in
             await self?.refresh()
             // The mascot is the launch surface; the dashboard opens on demand.
@@ -671,7 +720,14 @@ enum AppPermissionType {
         openPermissionSettings(for: .screenCapture)
     }
 
+    private var lastApplicationsRefresh: Date = .distantPast
+
     func refresh(userInitiated: Bool = false) async {
+        let now = Date()
+        if !userInitiated && !applications.isEmpty && now.timeIntervalSince(lastApplicationsRefresh) < 8.0 {
+            return
+        }
+        lastApplicationsRefresh = now
         let hasAccess = CGPreflightScreenCaptureAccess()
         if hasAccess {
             if warning.localizedCaseInsensitiveContains("TCC") || warning.localizedCaseInsensitiveContains("màn hình") {
@@ -682,7 +738,7 @@ enum AppPermissionType {
             promptPermissionSettings(for: .screenCapture)
         }
         do {
-            let apps = try await capture.applications()
+            let apps = try await pipelines[.partner]!.capture.applications()
             self.applications = apps
             if warning.localizedCaseInsensitiveContains("TCC") || warning.localizedCaseInsensitiveContains("màn hình") {
                 warning = ""
@@ -792,13 +848,16 @@ enum AppPermissionType {
 
     func testAIConnection() async {
         guard !isTestingAI else { return }
-        guard let ai = configuredAI else { aiTestMessage = "Thêm API key trước khi kiểm tra."; return }
+        guard case .ready(let ref, _) = AIRouter.availability(for: .quick) else {
+            aiTestMessage = "Thêm API key hoặc bật Apple Intelligence trong Cài đặt › AI trước khi kiểm tra."
+            return
+        }
         isTestingAI = true; aiTestMessage = "Đang gọi thử AI…"
         defer { isTestingAI = false }
+        let connName = AIConnections.connection(ref.connectionID)?.name ?? ref.connectionID
         do {
-            _ = try await AITransport.complete(prompt: "Reply with exactly: Hello!", provider: ai.provider, model: ai.model, key: ai.key)
-            let resolved = await AITransport.resolvedModel(provider: ai.provider, model: ai.model, key: ai.key)
-            aiTestMessage = "Kết nối thành công · \(ai.provider.shortName) · \(resolved)"
+            _ = try await AI.generateText(AIRequest(model: ref, messages: [.user("Reply with exactly: Hello!")], maxTokens: 32), timeout: 25)
+            aiTestMessage = "Kết nối thành công · \(connName) · \(ref.model)"
         } catch { aiTestMessage = "Chưa kết nối được: \(error.localizedDescription)" }
     }
 
@@ -920,7 +979,7 @@ enum AppPermissionType {
         guard !busy, !running else { return }
         guard !source.isEmpty else {
             warning = "Hãy chọn nguồn âm thanh trước khi bắt đầu."
-            showMainWindow()
+            PanelRouter.open(.meeting)
             return
         }
         busy = true; warning = ""; defer { busy = false }
@@ -956,24 +1015,60 @@ enum AppPermissionType {
                 }
             }
             activeKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
-            captionCommitTask?.cancel(); captionCommitTask = nil
+            var roles = MeetingStreamCoordinator.roles(source: source, meEnabled: meStreamEnabled)
+            // A missing microphone permission blocks only the Tôi stream (T041).
+            var meIssue: MeetingStreamIssue?
+            if primaryRole == .partner, roles.contains(.me),
+               AVCaptureDevice.authorizationStatus(for: .audio) != .authorized,
+               !(await AVCaptureDevice.requestAccess(for: .audio)) {
+                meIssue = MeetingStreamIssue(reason: .microphonePermission, action: .openPrivacySettings)
+                roles.removeAll { $0 == .me }
+            }
+            activeRoles = roles
+            showsStreamLabels = roles.count > 1
+            var primaryConfig = primaryPipeline.config
+            primaryConfig.audioSource = source
+            primaryConfig.sourceLanguage = sourceLanguage
+            primaryConfig.targetLanguage = targetLanguage
+            primaryConfig.provider = provider.rawValue
+            primaryPipeline.update(config: primaryConfig)
+            if primaryRole == .partner, let mePipeline = pipelines[.me] {
+                // The user answers in the meeting's target language, translated back to the source.
+                var meConfig = mePipeline.config
+                meConfig.audioSource = MeetingStreamConfig.microphoneSource
+                meConfig.sourceLanguage = targetLanguage
+                meConfig.targetLanguage = sourceLanguage
+                meConfig.provider = provider.rawValue
+                mePipeline.update(config: meConfig)
+                mePipeline.voiceProcessing = activeRoles.contains(.me)
+            }
+            primaryPipeline.voiceProcessing = false
+            let perStream = MeetingStreamCoordinator.maxConcurrentTranslations(streamCount: activeRoles.count)
+            pipelines.values.forEach { $0.maxConcurrentTranslations = perStream }
+            for role in roles { pipelines[role]?.config.save() }
             meetingAssistantDraft.resetSession()
             subtitleQuick.resetSession()
             miniTools.state.translation.resetSession()
-            started = Date(); recordingSessionID = UUID(); captions = []; translatedOriginal = [:]; currentID = UUID(); lastAudio = nil; hasReceivedAudio = false; session = UUID()
+            started = Date(); recordingSessionID = UUID(); captions = []; lastAudio = nil; hasReceivedAudio = false; session = UUID()
+            latencyWarnings = [:]; showsFilteredCaptions = false
+            activePipelines.forEach { $0.prepareForNewSession() }
+            if let meIssue, let mePipeline = pipelines[.me] {
+                mePipeline.prepareForNewSession()
+                mePipeline.apply(.fail(meIssue, recoverable: false))
+                warning = meIssue.formatted(role: .me)
+            }
+            MeetingInsightsStore.shared.reset(sessionID: recordingSessionID)
+            MeetingQAStore.shared.reset()
             healthReminderFiredCount = 0
-            lastRawRecognizedText = ""
-            speechRotationTail = ""
-        speechContinuation = ""
-            sessionFinalizedWordsCount = 0
-            sessionFinalizedPrefix = ""
-            immediateTranslationRequested = false
-            recognitionSessionStarted = Date()
             running = true
+            TTSService.shared.meetingDidStart(source: sourceLanguage, target: targetLanguage)
             recordingSourceName = currentSourceName()
             beginMeetingCheckpoints()
             status = "Đang kết nối luồng âm thanh..."
-            try speech.start(localeIdentifier: sourceLanguage.speechLocale)
+            for pipeline in activePipelines {
+                do { try startRecognitionAskingForServerConsent(pipeline) }
+                catch where pipeline.role != primaryRole { blockSecondaryStream(pipeline, reason: .recognitionFailed, error: error) }
+            }
             rotationTask?.cancel()
             rotationTask = Task { [weak self] in
                 while !Task.isCancelled {
@@ -981,21 +1076,22 @@ enum AppPermissionType {
                     catch { return }
                     guard let self, self.running else { break }
                     await MainActor.run {
-                        self.rotateSpeechSessionIfNeeded()
+                        self.activePipelines.forEach { $0.rotateSpeechSessionIfNeeded() }
                         self.checkHealthReminder()
                     }
                 }
             }
-            if source == "microphone" {
-                try capture.startMicrophone()
-            } else if source == "system" {
-                try await capture.startSystemAudio()
-            } else {
-                // A failed app-specific capture must never widen the selected
-                // source: unrelated audio would contaminate captions and AI context.
-                try await capture.start(applicationID: source)
+            // A failed app-specific capture never widens the selected source:
+            // unrelated audio would contaminate captions and AI context.
+            for pipeline in activePipelines {
+                do { try await pipeline.startCapture() }
+                catch where pipeline.role != primaryRole { blockSecondaryStream(pipeline, reason: .captureFailed, error: error) }
             }
-            status = "Đang nghe \(sourceLanguage.displayName) và dịch sang \(targetLanguage.displayName) (\(subtitleEngineLabel))"
+            status = "Đang nghe \(sourceLanguage.displayName) và dịch sang \(targetLanguage.displayName) (\(subtitleEngineLabel) · \(primaryPipeline.recognitionLabel))"
+            if isTwoStreamMeeting {
+                status += " · Tôi: \(targetLanguage.displayName) → \(sourceLanguage.displayName). Nên dùng tai nghe để micro không thu lại tiếng loa."
+                checkReverseLanguagePack()
+            }
         } catch { await fail(error) }
     }
 
@@ -1008,10 +1104,9 @@ enum AppPermissionType {
         await start()
         guard running else {
             mascotQuickSubtitle.hideCompact()
-            showMainWindow()
+            PanelRouter.open(.meeting)
             return
         }
-        mainWindow?.orderOut(nil)
     }
 
     func stop() async {
@@ -1022,30 +1117,23 @@ enum AppPermissionType {
         let checkpoint = checkpointTask
         checkpointTask?.cancel(); checkpointTask = nil
         await checkpoint?.value
-        captionCommitTask?.cancel(); captionCommitTask = nil
-        finalizeCurrentCaption(immediateTranslation: true)
         // Freeze recognition before draining translations. Keep the session token
         // valid so the final in-flight result can still reach its original row.
         rotationTask?.cancel(); rotationTask = nil
-        speech.stop()
-        await capture.stop()
+        for pipeline in activePipelines { await pipeline.finishForStop() }
         TTSService.shared.stop()
-        currentID = UUID()
+        TTSService.shared.meetingDidStop()
         let deadline = Date().addingTimeInterval(8)
         status = "Đang hoàn tất bản dịch và lưu cuộc họp…"
-        while translationTask != nil, Date() < deadline, !Task.isCancelled {
+        while activePipelines.contains(where: \.isTranslating), Date() < deadline, !Task.isCancelled {
             try? await Task.sleep(for: .milliseconds(100))
         }
-        let pendingCount = subtitleMode == .originalOnly ? 0 : captions.filter {
-            !$0.original.isEmpty && translatedOriginal[$0.id] != $0.original
+        let pendingCount = subtitleMode == .originalOnly ? 0 : captions.filter { caption in
+            (pipelines[caption.streamRole ?? primaryRole]?.isPending(caption) ?? false)
         }.count
         running = false; session = UUID()
-        sessionFinalizedWordsCount = 0
-        sessionFinalizedPrefix = ""
-        immediateTranslationRequested = false
-        lastRawRecognizedText = ""
         rotationTask?.cancel(); rotationTask = nil
-        translationTask?.cancel(); translationTask = nil
+        activePipelines.forEach { $0.resetAfterStop() }
         if !captions.isEmpty {
             saveCurrentSession()
             if storageError == nil {
@@ -1058,13 +1146,13 @@ enum AppPermissionType {
                     warning = "Đã giữ toàn bộ lời nhận diện. Còn \(pendingCount) đoạn chưa dịch xong; không xóa lời gốc."
                 }
             }
-            if storageError == nil, let ai = configuredAI,
+            if storageError == nil, AIRouter.availability(for: .smart).model != nil,
                let savedID = sessions.first(where: { $0.id == recordingSessionID })?.id {
                 let transcript = captions.map { "[\(Self.timestamp($0.start))] \($0.original)" }.joined(separator: "\n")
                 let domain = domainSpecialty
                 Task { [weak self] in
                     do {
-                        let summary = try await AITranslator.summarizeMeeting(transcript, domain: domain, provider: ai.provider, model: ai.model, key: ai.key)
+                        let summary = try await AITranslator.summarizeMeeting(transcript, domain: domain)
                         guard let self, let index = self.sessions.firstIndex(where: { $0.id == savedID }) else { return }
                         let existing = self.sessions[index].notes
                         self.updateSessionNotes(id: savedID, notes: existing + (existing.isEmpty ? "" : "\n\n") + "Tóm tắt cuộc họp\n" + summary)
@@ -1093,65 +1181,6 @@ enum AppPermissionType {
             promptPermissionSettings(for: .screenCapture)
         } else {
             warning = msg
-        }
-    }
-
-    private func preserveCaptionBeforeRecognitionRestart() {
-        captionCommitTask?.cancel()
-        captionCommitTask = nil
-        finalizeCurrentCaption(immediateTranslation: true)
-        speechRotationTail = lastRawRecognizedText
-        // A new recognition request owns a new live row. Completed rows must
-        // never be revised by hypotheses from a different audio request.
-        speechContinuation = ""
-        currentID = UUID()
-    }
-
-    private func handleSpeechSessionEndedOrTimeout() {
-        guard running, !finishingMeeting else { return }
-        preserveCaptionBeforeRecognitionRestart()
-        sessionFinalizedPrefix = ""
-        sessionFinalizedWordsCount = 0
-        recognitionSessionStarted = Date()
-        do {
-            try speech.start(localeIdentifier: sourceLanguage.speechLocale)
-        } catch {
-            Task { await self.fail(error) }
-        }
-    }
-
-    private func rotateSpeechSessionIfNeeded() {
-        guard running, !finishingMeeting else { return }
-        if speech.recognitionStalled {
-            print("[Meeting] Recognition stalled with voiced audio; recovering without clearing captions")
-            preserveCaptionBeforeRecognitionRestart()
-            sessionFinalizedPrefix = ""
-            sessionFinalizedWordsCount = 0
-            recognitionSessionStarted = Date()
-            do { try speech.start(localeIdentifier: sourceLanguage.speechLocale, replayDuration: 16) }
-            catch { Task { await self.fail(error) } }
-            return
-        }
-        let elapsed = Date().timeIntervalSince(recognitionSessionStarted)
-        // Rotate only when approaching the Apple 60s speech limit
-        guard elapsed >= 50 else { return }
-
-        // NEVER cut sentences off while the user is actively speaking!
-        // Rotate only during a natural pause in speech (silence gap >= 1.5s or empty active card)
-        let silenceGap = Date().timeIntervalSince(lastRecognitionUpdate)
-        let hasActiveSpeech = silenceGap < 1.5 && (captions.last?.id == currentID && !(captions.last?.original.isEmpty ?? true))
-        if hasActiveSpeech && elapsed < 58 {
-            return
-        }
-
-        preserveCaptionBeforeRecognitionRestart()
-        sessionFinalizedPrefix = ""
-        sessionFinalizedWordsCount = 0
-        recognitionSessionStarted = Date()
-        do {
-            try speech.start(localeIdentifier: sourceLanguage.speechLocale)
-        } catch {
-            Task { await self.fail(error) }
         }
     }
 
@@ -1203,198 +1232,6 @@ enum AppPermissionType {
         NSWorkspace.shared.activateFileViewerSelecting([url])
     }
 
-    private func currentCaptionIndex() -> Int? {
-        CaptionLookup.index(in: captions, id: currentID, identifier: { $0.id })
-    }
-
-    private var currentCaption: Caption? {
-        currentCaptionIndex().map { captions[$0] }
-    }
-
-    private func traceRecognition(_ phase: String, text: String, final: Bool, timedWords: [(String, Double, Double)]) {
-        guard let recognitionTrace else { return }
-        recognitionTrace.record(.init(phase: phase, generation: speech.currentGeneration, currentID: currentID,
-            raw: String(text.prefix(16_000)), committed: String(sessionFinalizedPrefix.prefix(16_000)),
-            rotationTail: String(speechRotationTail.prefix(16_000)), captionCount: captions.count,
-            liveText: String((currentCaption?.original ?? "").prefix(16_000)), final: final,
-            elapsed: Date().timeIntervalSince(started),
-            words: timedWords.suffix(512).map { .init(text: String($0.0.prefix(128)), start: $0.1, end: $0.2) }))
-    }
-
-    private func receive(_ text: String, final: Bool, timedWords: [(String, Double, Double)] = []) {
-        guard running, !finishingMeeting else { return }
-        traceRecognition("before", text: text, final: final, timedWords: timedWords)
-        defer { traceRecognition("after", text: text, final: final, timedWords: timedWords) }
-        let raw = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        // Partial word timestamps can move when recognition revises a sentence.
-        // Never discard newly recognized text solely because those times overlap.
-        let trimmedRaw = SpeechTextReconciler.removingOverlap(raw, after: speechRotationTail)
-        guard !trimmedRaw.isEmpty else {
-            if final { handleSpeechSessionEndedOrTimeout() }
-            return
-        }
-        lastRecognitionUpdate = Date()
-        let elapsed = Date().timeIntervalSince(started)
-
-        var currentText = speechContinuation.isEmpty ? trimmedRaw : speechContinuation + " " + trimmedRaw
-        if !sessionFinalizedPrefix.isEmpty {
-            if let remainder = SpeechTextReconciler.remainder(trimmedRaw, committed: sessionFinalizedPrefix) {
-                currentText = remainder
-            } else {
-                // A fresh hypothesis must not overwrite or truncate the previous live paragraph.
-                finalizeCurrentCaption(immediateTranslation: true)
-                currentID = UUID()
-                sessionFinalizedPrefix = ""
-                sessionFinalizedWordsCount = 0
-            }
-        }
-
-        guard !currentText.isEmpty else {
-            if final { handleSpeechSessionEndedOrTimeout() }
-            return
-        }
-        if speechContinuation.isEmpty,
-           let previous = currentCaption,
-           let newTail = SpeechTextReconciler.replacementTail(previous.original, incoming: currentText) {
-            finalizeCurrentCaption(immediateTranslation: true)
-            currentID = UUID()
-            currentText = newTail
-            if let range = trimmedRaw.range(of: newTail, options: .backwards), range.upperBound == trimmedRaw.endIndex {
-                sessionFinalizedPrefix = String(trimmedRaw[..<range.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
-                sessionFinalizedWordsCount = SpeechTextReconciler.words(sessionFinalizedPrefix).count
-            }
-        }
-        // Some recognition updates begin a fresh utterance without isFinal.
-        // A later audio span must not replace the preceding live sentence.
-        if speechContinuation.isEmpty,
-           let previous = currentCaption,
-           previous.original != currentText,
-           !currentText.hasPrefix(previous.original), !previous.original.hasPrefix(currentText),
-           SpeechTextReconciler.beginsNewUtterance(previous.original, incoming: currentText) {
-            finalizeCurrentCaption(immediateTranslation: true)
-            currentID = UUID()
-        }
-        lastRawRecognizedText = trimmedRaw
-
-        // Update or append current live caption
-        if let index = currentCaptionIndex() {
-            let previousText = captions[index].original
-            currentText = SpeechTextReconciler.keepLongerPartial(captions[index].original, incoming: currentText, final: final)
-            // Identical partial hypotheses carry no new visible information.
-            // Final results still run finalization and preserve end timing.
-            if !final && captions[index].original == currentText { return }
-            var updated = captions[index]
-            updated.original = currentText
-            if previousText != currentText { updated.sourceRevision += 1 }
-            updated.end = elapsed
-            // Keep the last visible translation while ASR revises the source.
-            // Invalidate its source mapping so it is never treated as current,
-            // but let the HUD retain it until the replacement is ready.
-            if previousText != currentText,
-               let translatedSource = translatedOriginal[currentID],
-               !SpeechTextReconciler.canPublishTranslation(source: translatedSource, current: currentText) {
-                translatedOriginal[currentID] = nil
-            }
-            captions[index] = updated
-        } else {
-            // Separate audio turns can legitimately repeat the same words.
-            // Replay removal happens at the recognition boundary, not by
-            // deleting a new row simply because its text matches the last one.
-            captions.append(Caption(id: currentID, start: elapsed, end: elapsed, original: currentText, sourceLanguage: sourceLanguage.rawValue))
-        }
-
-        // Keep enough context for a natural phrase before forcing a safety split.
-        // Smaller chunks over-segmented continuous speech and triggered extra
-        // translation work, which made both captions and the HUD feel delayed.
-        let chunks = CaptionSegmenter.chunks(currentText, raw: raw, segments: timedWords)
-        // Commit complete sentences / bounded clauses, retaining the last live
-        // fragment in the same recognition session instead of restarting audio.
-        if chunks.count > 1 {
-            let firstID = currentID
-            let firstStart = captions.first(where: { $0.id == firstID })?.start ?? elapsed
-            let duration = max(0, elapsed - firstStart)
-            let totalCharacters = max(1, chunks.reduce(0) { $0 + $1.count })
-            var consumedCharacters = 0
-            for (offset, chunk) in chunks.enumerated() {
-                if offset > 0 { currentID = UUID() }
-                let start = firstStart + duration * Double(consumedCharacters) / Double(totalCharacters)
-                consumedCharacters += chunk.count
-                let end = firstStart + duration * Double(consumedCharacters) / Double(totalCharacters)
-                if let index = currentCaptionIndex() {
-                    if captions[index].original != chunk {
-                        captions[index].original = chunk
-                        captions[index].sourceRevision += 1
-                        // The old translation is no longer considered current,
-                        // but remains visible until this chunk's replacement arrives.
-                        translatedOriginal[currentID] = nil
-                    }
-                    captions[index].end = end
-                } else {
-                    captions.append(Caption(id: currentID, start: start, end: end, original: chunk, sourceLanguage: sourceLanguage.rawValue))
-                }
-                if offset < chunks.count - 1 { finalizeCurrentCaption(immediateTranslation: true) }
-            }
-            if let remainder = chunks.last, let range = trimmedRaw.range(of: remainder, options: .backwards), range.upperBound == trimmedRaw.endIndex {
-                sessionFinalizedPrefix = String(trimmedRaw[..<range.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
-                sessionFinalizedWordsCount = SpeechTextReconciler.words(sessionFinalizedPrefix).count
-                speechContinuation = ""
-            }
-        }
-
-        if final {
-            speechContinuation = ""
-            speechRotationTail = lastRawRecognizedText
-            finalizeCurrentCaption(immediateTranslation: true)
-            sessionFinalizedPrefix = ""
-            sessionFinalizedWordsCount = 0
-            currentID = UUID()
-            recognitionSessionStarted = Date()
-            if running {
-                do { try speech.start(localeIdentifier: sourceLanguage.speechLocale) }
-                catch { Task { await fail(error) } }
-            }
-        } else if let row = currentCaption {
-            scheduleTranslation(id: row.id, text: row.original, immediate: false)
-            scheduleCaptionCommit(row)
-        }
-    }
-
-    private func scheduleCaptionCommit(_ row: Caption) {
-        captionCommitTask?.cancel()
-        guard SpeechTextReconciler.words(row.original).count >= 2,
-              let last = row.original.last, ".!?。！？".contains(last) else { return }
-        captionCommitTask = Task { @MainActor [weak self] in
-            do { try await Task.sleep(nanoseconds: 1_200_000_000) } catch { return }
-            guard let self, self.running, self.currentID == row.id,
-                  self.captions.first(where: { $0.id == row.id })?.original == row.original else { return }
-            self.finalizeCurrentCaption(immediateTranslation: true)
-            self.sessionFinalizedPrefix = self.lastRawRecognizedText
-            self.sessionFinalizedWordsCount = SpeechTextReconciler.words(self.sessionFinalizedPrefix).count
-            self.speechContinuation = ""
-            self.currentID = UUID()
-        }
-    }
-
-    private func finalizeCurrentCaption(immediateTranslation: Bool) {
-        guard let row = currentCaption, !row.original.isEmpty else { return }
-        immediateTranslationRequested = immediateTranslation
-        scheduleTranslation(id: row.id, text: row.original, immediate: immediateTranslation)
-        if meetingSuggestionsEnabled { generateSuggestions(for: row.original) }
-        if subtitleMode != .originalOnly, translatedOriginal[row.id] == row.original, !row.vietnamese.isEmpty {
-            TTSService.shared.enqueueAutoTTS(id: row.id, original: row.original,
-                translation: row.vietnamese, sourceLang: sourceLanguage, targetLang: targetLanguage)
-        }
-        if subtitleMode == .originalOnly {
-            TTSService.shared.enqueueAutoTTS(
-                id: row.id,
-                original: row.original,
-                translation: "",
-                sourceLang: sourceLanguage,
-                targetLang: targetLanguage
-            )
-        }
-    }
-
     private var lastSuggestionRequest = Date.distantPast
     private var meetingAssistWindow: NSWindow?
     let meetingAssistantDraft = MeetingAssistantDraftStore()
@@ -1422,8 +1259,8 @@ enum AppPermissionType {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 560), styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
         window.identifier = NSUserInterfaceItemIdentifier("meeting-assist-board")
         window.title = "Trợ giúp cuộc họp"
-        window.contentView = NSHostingView(rootView: MeetingAssistBoard(model: self))
-        window.isReleasedWhenClosed = false; window.minSize = NSSize(width: 560, height: 400)
+        window.contentView = NSHostingView(rootView: MeetingWorkspaceView(model: self))
+        window.isReleasedWhenClosed = false; window.minSize = NSSize(width: 560, height: 420)
         meetingAssistWindow = window; window.center(); window.makeKeyAndOrderFront(nil)
     }
 
@@ -1432,14 +1269,12 @@ enum AppPermissionType {
         let latestUtterance = customText ?? captions.last(where: { !$0.original.isEmpty })?.original ?? ""
         guard !latestUtterance.isEmpty, !isGeneratingSuggestions else { return }
         if customText != nil && Date().timeIntervalSince(lastSuggestionRequest) < 30 { return }
-        guard !coPilotKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        guard AIRouter.isAnyModelReady else { return }
         lastSuggestionRequest = Date()
 
         suggestionTask?.cancel()
-        let currentProvider = coPilotProvider
-        let currentModel = coPilotModel
-        let currentKey = coPilotKey.trimmingCharacters(in: .whitespacesAndNewlines)
         let domain = domainSpecialty
+        let replyLanguage: AppLanguage = sourceLanguage == .vietnamese ? targetLanguage : sourceLanguage
 
         // Gather deep conversation context (last 8-10 captions with original & translation)
         let recentCaptions = captions.suffix(10).compactMap { caption -> String? in
@@ -1457,128 +1292,11 @@ enum AppPermissionType {
             let results = await AITranslator.suggestReplies(
                 recentContext: recentCaptions,
                 latestUtterance: latestUtterance,
-                domain: domain,
-                provider: currentProvider,
-                model: currentModel,
-                key: currentKey
+                targetLanguage: replyLanguage,
+                domain: domain
             )
             guard !Task.isCancelled else { return }
             self.suggestedReplies = results
-        }
-    }
-
-    private func scheduleTranslation(id: UUID, text: String, immediate: Bool = false) {
-        guard subtitleMode != .originalOnly else { return }
-        if immediate {
-            immediateTranslationRequested = true
-        }
-        guard translationTask == nil else { return }
-        let token = session
-        translationTask = Task { [weak self] in
-            guard let self else { return }
-            // A cancelled meeting task can finish after the next session starts.
-            // It must not erase that session's active translation task.
-            defer { if self.session == token { self.translationTask = nil } }
-            // A failed sentence must not block all later captions. Retry twice
-            // per source revision; a later stream update can retry it again.
-            var failedSources: [UUID: String] = [:]
-            var attempts: [UUID: Int] = [:]
-            while !Task.isCancelled, self.running, self.session == token, self.subtitleMode != .originalOnly {
-                // Find next caption needing translation
-                guard let row = self.captions.first(where: { self.translatedOriginal[$0.id] != $0.original && !$0.original.isEmpty && failedSources[$0.id] != $0.original }) else { break }
-
-                let isCurrentLiveRow = (row.id == self.currentID)
-                let shouldDebounce = isCurrentLiveRow && !self.immediateTranslationRequested
-                if shouldDebounce {
-                    let began = Date()
-                    var sampledText = row.original
-                    var changedAt = began
-                    while !Task.isCancelled, self.session == token, row.id == self.currentID, !self.immediateTranslationRequested {
-                        guard let latest = self.captions.first(where: { $0.id == row.id }) else { break }
-                        let now = Date()
-                        if latest.original != sampledText {
-                            sampledText = latest.original
-                            changedAt = now
-                        }
-                        if self.liveTranslationPacing.ready(text: sampledText,
-                            quiet: now.timeIntervalSince(changedAt), elapsed: now.timeIntervalSince(began)) { break }
-                        try? await Task.sleep(for: .milliseconds(50))
-                    }
-                    guard !Task.isCancelled, self.session == token else { return }
-                }
-                self.immediateTranslationRequested = false
-
-                var attemptedSource = row.original
-                do {
-                    guard let latestRow = self.captions.first(where: { $0.id == row.id }) else { continue }
-                    let textToTranslate = latestRow.original
-                    let revisionToTranslate = latestRow.sourceRevision
-                    attemptedSource = textToTranslate
-                    let currentProvider = self.provider
-                    let currentModel = self.modelName
-                    let currentKey = self.activeKey
-                    let sourceLanguage = latestRow.sourceLanguage.flatMap(AppLanguage.init(rawValue:)) ?? self.sourceLanguage
-                    let targetLanguage = self.targetLanguage
-                    let domain = self.domainSpecialty
-                    let translated = try await AITranslator.translate(
-                        textToTranslate,
-                        from: sourceLanguage,
-                        to: targetLanguage,
-                        domain: domain,
-                        provider: currentProvider,
-                        model: currentModel,
-                        key: currentKey,
-                        allowNetworkFallback: currentProvider != .apple
-                    )
-                    guard !Task.isCancelled, self.session == token else { return }
-                    // Settings may change while awaiting the provider. Never
-                    // publish an old language/model result under the new settings.
-                    guard self.provider == currentProvider, self.modelName == currentModel,
-                          self.activeKey == currentKey,
-                          self.targetLanguage == targetLanguage, self.domainSpecialty == domain else { continue }
-                    guard !translated.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                        throw NSError(domain: "MeetingTranslation", code: 1,
-                            userInfo: [NSLocalizedDescriptionKey: "Dịch vụ trả về bản dịch trống. Lời gốc vẫn được giữ lại."])
-                    }
-                    attempts[row.id] = nil
-                    if let index = self.captions.firstIndex(where: { $0.id == row.id }) {
-                        // Show a valid prefix while speech grows; corrected hypotheses still reject obsolete output.
-                        let currentOriginal = self.captions[index].original
-                        guard currentOriginal == textToTranslate || (row.id == self.currentID && SpeechTextReconciler.canPublishTranslation(source: textToTranslate, current: currentOriginal)) else { continue }
-                        var translatedRow = self.captions[index]
-                        translatedRow.vietnamese = translated
-                        translatedRow.targetLanguage = targetLanguage.rawValue
-                        translatedRow.translationProvider = currentProvider.rawValue
-                        translatedRow.translationModel = currentModel
-                        translatedRow.translationSource = textToTranslate
-                        translatedRow.translationRevision = revisionToTranslate
-                        self.captions[index] = translatedRow
-                        self.translatedOriginal[row.id] = textToTranslate
-                        self.warning = ""
-                        // Live revisions must not repeatedly interrupt the spoken caption.
-                        if row.id != self.currentID, !self.finishingMeeting {
-                            TTSService.shared.enqueueAutoTTS(
-                                id: row.id,
-                                original: textToTranslate,
-                                translation: translated,
-                                sourceLang: self.sourceLanguage,
-                                targetLang: self.targetLanguage
-                            )
-                        }
-                    }
-                } catch {
-                    guard !Task.isCancelled, self.session == token else { return }
-                    self.warning = error.localizedDescription
-                    let count = (attempts[row.id] ?? 0) + 1
-                    attempts[row.id] = count
-                    if count >= 2 {
-                        failedSources[row.id] = attemptedSource
-                        attempts[row.id] = nil
-                    }
-                    do { try await Task.sleep(for: .milliseconds(500)) }
-                    catch { return }
-                }
-            }
         }
     }
 
@@ -1608,8 +1326,11 @@ enum AppPermissionType {
     }
 
     func showOverlay() {
+        PopupPresentation.beginAction()
         miniTools.hide()
         if let overlay {
+            PopupPresentation.constrain(overlay)
+            PopupPresentation.registerAction(overlay, onHide: { [weak self] in self?.hideOverlay() })
             overlay.orderFrontRegardless()
             isOverlayVisible = true
             if UserDefaults.standard.object(forKey: "SubtitleQuickInputVisible") as? Bool ?? true { ensureSubtitleComposerSpace() }
@@ -1656,6 +1377,7 @@ enum AppPermissionType {
         panel.isMovableByWindowBackground = true
         panel.isReleasedWhenClosed = false
         panel.minSize = NSSize(width: 380, height: 150)
+        panel.sharingType = UserDefaults.standard.bool(forKey: SubtitleDisplayPreferences.Key.hideFromScreenSharing) ? .none : .readOnly
         panel.contentView = OverlayHostingView(rootView: FloatingSubtitleView(model: self))
 
         NotificationCenter.default.addObserver(
@@ -1685,9 +1407,18 @@ enum AppPermissionType {
         }
 
         overlay = panel
+        PopupPresentation.constrain(panel)
+        PopupPresentation.registerAction(panel, onHide: { [weak self] in self?.hideOverlay() })
         if subtitleAssistantVisible { setSubtitleAssistantExpanded(true) }
         panel.orderFrontRegardless()
         isOverlayVisible = true
+    }
+
+    /// FR-021: keep the subtitle panel out of screen sharing and recordings where the
+    /// capturing app honours `sharingType` (research.md R10; verified per app in T058).
+    func setSubtitleHiddenFromScreenSharing(_ hidden: Bool) {
+        UserDefaults.standard.set(hidden, forKey: SubtitleDisplayPreferences.Key.hideFromScreenSharing)
+        overlay?.sharingType = hidden ? .none : .readOnly
     }
 
     func positionOverlay(atTop: Bool) {
@@ -1732,11 +1463,9 @@ enum AppPermissionType {
         mascotQuickSubtitle.refresh()
     }
 
+    /// The subtitles' "open app" button: the Meeting panel.
     func showMainWindowFromSubtitles() {
-        // Dismiss compact first so hiding the full HUD cannot immediately reopen it.
-        mascotQuickSubtitle.hideCompact()
-        hideOverlay()
-        showMainWindow()
+        PanelRouter.open(.meeting)
     }
 
     func toggleOverlay() {
@@ -1757,18 +1486,36 @@ enum AppPermissionType {
         subtitleQuick.resetSession()
         miniTools.state.translation.resetSession()
         meetingAssistantDraft.resetSession()
-        translatedOriginal.removeAll()
+        pipelines.values.forEach { $0.clearTranslations() }
+        liveSpeech.reset()
         TTSService.shared.clearHistory()
     }
 
     func export(srt: Bool) {
         let panel = NSSavePanel(); panel.nameFieldStringValue = srt ? "TransTools.srt" : "TransTools.txt"
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        let content = captions.enumerated().map { index, row in
-            if srt { return "\(index + 1)\n\(Self.timestamp(row.start)) --> \(Self.timestamp(max(row.end, row.start + 1)))\n\(row.original)\n\(row.vietnamese)\n" }
-            return "[\(Self.timestamp(row.start))]\n\(row.original)\n\(row.vietnamese)\n"
-        }.joined(separator: "\n")
+        let content = Self.transcriptText(captions, srt: srt)
         do { try content.write(to: url, atomically: true, encoding: .utf8) } catch { warning = error.localizedDescription }
+    }
+    /// The bilingual transcript as plain text (or SRT): the same rows the exports write.
+    nonisolated static func transcriptText(_ captions: [Caption], srt: Bool = false) -> String {
+        let rows = NotebookSubtitleExport.exportable(captions.map(\.record))
+        let labels = NotebookSubtitleExport.labelsSpeakers(rows)
+        return rows.enumerated().map { index, row in
+            let speaker = NotebookSubtitleExport.speakerPrefix(row, labels: labels)
+            if srt { return "\(index + 1)\n\(Self.timestamp(row.start)) --> \(Self.timestamp(max(row.end, row.start + 1)))\n\(speaker)\(row.original)\n\(row.vietnamese)\n" }
+            return "[\(Self.timestamp(row.start))] \(speaker)\n\(row.original)\n\(row.vietnamese)\n"
+        }.joined(separator: "\n")
+    }
+    /// Copies the bilingual transcript, also while the meeting runs (exports wait for the end).
+    @discardableResult
+    func copyTranscript() -> Bool {
+        let text = Self.transcriptText(captions)
+        guard !text.isEmpty else { return false }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        PanelAnnouncer.announce("Đã chép bản ghi song ngữ")
+        return true
     }
     nonisolated static func timestamp(_ time: TimeInterval) -> String {
         let ms = Int(max(0, time) * 1000)
@@ -1821,7 +1568,8 @@ enum AppPermissionType {
                     title: checkpointTitle,
                     createdAt: self.started,
                     durationSeconds: self.captions.reduce(1) { max($0, $1.end) },
-                    audioSource: self.recordingSourceName, captions: self.captions.map(\.record))
+                    audioSource: self.recordingSourceName, captions: self.captions.map(\.record),
+                    streams: self.sessionStreams)
                 guard snapshot != lastSaved else { continue }
                 do {
                     try await MeetingCheckpointStore.shared.write(snapshot, to: self.checkpointFileURL)
@@ -1888,7 +1636,8 @@ enum AppPermissionType {
             durationSeconds: elapsed,
             audioSource: appName,
             notes: notes.isEmpty ? (existing?.notes ?? "") : notes,
-            captions: records
+            captions: records,
+            streams: sessionStreams ?? existing?.streams
         )
 
         var updated = sessions
@@ -1998,8 +1747,11 @@ enum AppPermissionType {
         let durationString = minutes > 0 ? "\(minutes) phút \(seconds) giây" : "\(seconds) giây"
 
         var rowsHtml = ""
-        for record in session.captions {
-            let startTs = Self.timestamp(record.start)
+        let exportedRows = NotebookSubtitleExport.exportable(session.captions)
+        let speakerLabels = NotebookSubtitleExport.labelsSpeakers(exportedRows)
+        for record in exportedRows {
+            let speaker = NotebookSubtitleExport.speakerPrefix(record, labels: speakerLabels)
+            let startTs = Self.timestamp(record.start) + (speaker.isEmpty ? "" : "<br>" + speaker.dropLast(2))
             let orig = record.original.replacingOccurrences(of: "<", with: "&lt;").replacingOccurrences(of: ">", with: "&gt;")
             let viet = record.vietnamese.replacingOccurrences(of: "<", with: "&lt;").replacingOccurrences(of: ">", with: "&gt;")
             rowsHtml += """
@@ -2122,11 +1874,16 @@ enum AppPermissionType {
         }
 
         content += "[NỘI DUNG HỘI THOẠI SONG NGỮ]\n\n"
-        for (idx, record) in session.captions.enumerated() {
+        let exportedRows = NotebookSubtitleExport.exportable(session.captions)
+        let speakerLabels = NotebookSubtitleExport.labelsSpeakers(exportedRows)
+        for (idx, record) in exportedRows.enumerated() {
             let time = Self.timestamp(record.start)
-            content += "#\(idx + 1) [\(time)]\n"
-            content += "EN: \(record.original)\n"
-            content += "VI: \(record.vietnamese)\n\n"
+            let speaker = NotebookSubtitleExport.speakerPrefix(record, labels: speakerLabels)
+            let source = (record.sourceLanguage.flatMap(AppLanguage.init(rawValue:)) ?? .english).shortName.uppercased()
+            let target = (record.targetLanguage.flatMap(AppLanguage.init(rawValue:)) ?? .vietnamese).shortName.uppercased()
+            content += "#\(idx + 1) [\(time)]\(speaker.isEmpty ? "" : " " + speaker.dropLast(2))\n"
+            content += "\(source): \(record.original)\n"
+            content += "\(target): \(record.vietnamese)\n\n"
         }
 
         do {
@@ -2154,16 +1911,13 @@ enum AppPermissionType {
     func beginChipChipLearning() {
         isChipChipLearning = true
         showFloatingMascot()
-        stopDockWalking()
     }
     func endChipChipLearning(hideMascot: Bool) {
         isChipChipLearning = false
         if hideMascot { hideFloatingMascot() }
-        else if isDockWalkEnabled { startDockWalking() }
     }
 
     @Published var isFloatingMascotVisible: Bool = false
-    private let dockGarden = DockGardenController()
     var mascotWindow: NSWindow?
 
     // Chip Chip Speech Bubble Management
@@ -2180,29 +1934,19 @@ enum AppPermissionType {
     @Published var isBubbleVisible: Bool = false
     @Published var isBubbleHovered: Bool = false
     @Published var isMascotHovered: Bool = false
+    @Published var isMascotQuickMenuPresented: Bool = false
     @Published var bubbleCanReplace = false
     @Published var bubbleMode: String = "translate" // "translate" hoặc "grammar"
 
-    // Dock Bar Patrol Walk Mode (Chỉ đi dạo khi rảnh rỗi, dừng tại chỗ khi tắt)
-    @Published var isDockWalkEnabled: Bool = UserDefaults.standard.bool(forKey: "MascotDockWalkEnabled") {
+    @Published var isEcoModeEnabled: Bool = UserDefaults.standard.bool(forKey: "TransTools_EcoModeEnabled") {
         didSet {
-            UserDefaults.standard.set(isDockWalkEnabled, forKey: "MascotDockWalkEnabled")
-            if isDockWalkEnabled {
-                mascotIdleActivity = .auto
-                startDockWalking()
-            } else {
-                stopDockWalking()
-            }
+            UserDefaults.standard.set(isEcoModeEnabled, forKey: "TransTools_EcoModeEnabled")
         }
     }
-    @Published private(set) var isDockActuallyWalking = false
-    var dockWalkDistance: CGFloat = 0
-    var dockWalkLastTick: Date?
-    var dockWalkTimer: Timer?
-    private var dockWalkTimerInterval: TimeInterval = 0
-    var dockWalkDirection: CGFloat = 1.0 // 1: đi sang phải, -1: đi sang trái
-    var dockWalkPauseUntil: Date? = nil
-    var dockWalkCurrentX: CGFloat? = nil
+
+    func toggleEcoMode() {
+        isEcoModeEnabled.toggle()
+    }
 
     func convenientMascotRect() -> NSRect {
         let mascotWidth: CGFloat = 190
@@ -2210,8 +1954,8 @@ enum AppPermissionType {
 
         // Pick active screen: window screen, mouse cursor screen, or main screen
         let targetScreen: NSScreen = {
-            if let windowScreen = mainWindow?.screen, mainWindow?.isVisible == true {
-                return windowScreen
+            if let panelScreen = MenuBarManager.shared.anchorScreen, MenuBarManager.shared.isPanelVisible {
+                return panelScreen
             }
             let mouseLoc = NSEvent.mouseLocation
             if let screenWithMouse = NSScreen.screens.first(where: { NSMouseInRect(mouseLoc, $0.frame, false) }) {
@@ -2242,6 +1986,7 @@ enum AppPermissionType {
     }
 
     func showFloatingMascot() {
+        MascotResourceImages.preloadIfNeeded(conserving: AppPerformancePolicy.isConserving(ecoMode: isEcoModeEnabled))
         if mascotInSubtitleHUD {
             isFloatingMascotVisible = true
             UserDefaults.standard.set(true, forKey: "FloatingMascotEnabled")
@@ -2267,9 +2012,6 @@ enum AppPermissionType {
             mascotWindow.orderFrontRegardless()
             isFloatingMascotVisible = true
             UserDefaults.standard.set(true, forKey: "FloatingMascotEnabled")
-            if isDockWalkEnabled {
-                startDockWalking()
-            }
             return
         }
 
@@ -2288,7 +2030,7 @@ enum AppPermissionType {
             }
         }
 
-        let panel = NSPanel(
+        let panel = MascotPanel(
             contentRect: initialRect,
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
@@ -2312,9 +2054,10 @@ enum AppPermissionType {
         ) { [weak self, weak panel] _ in
             MainActor.assumeIsolated {
                 guard let self = self, let origin = panel?.frame.origin else { return }
-                if !self.isDockWalkEnabled {
-                    UserDefaults.standard.set(Double(origin.x), forKey: "FloatingMascotX")
-                    UserDefaults.standard.set(Double(origin.y), forKey: "FloatingMascotY")
+                UserDefaults.standard.set(Double(origin.x), forKey: "FloatingMascotX")
+                UserDefaults.standard.set(Double(origin.y), forKey: "FloatingMascotY")
+                if MascotDragState.isDragging && self.isMascotQuickMenuPresented {
+                    self.isMascotQuickMenuPresented = false
                 }
                 self.updateBubblePosition()
             }
@@ -2324,13 +2067,14 @@ enum AppPermissionType {
         panel.orderFrontRegardless()
         isFloatingMascotVisible = true
         UserDefaults.standard.set(true, forKey: "FloatingMascotEnabled")
-        if isDockWalkEnabled {
-            startDockWalking()
-        }
     }
 
     func hideFloatingMascot() {
-        stopDockWalking()
+        if let origin = mascotWindow?.frame.origin {
+            UserDefaults.standard.set(Double(origin.x), forKey: "FloatingMascotX")
+            UserDefaults.standard.set(Double(origin.y), forKey: "FloatingMascotY")
+        }
+        isMascotQuickMenuPresented = false
         mascotWindow?.orderOut(nil)
         // orderOut hides the panel but retains SwiftUI's periodic clock.
         // Release the view tree and recreate it when the mascot returns.
@@ -2388,168 +2132,6 @@ enum AppPermissionType {
             if !self.isBubbleHovered && self.isBubbleVisible {
                 self.hideSpeechBubble()
             }
-        }
-    }
-
-    // MARK: - Dock Bar Patrol Movement Engine
-    private func getDockScreen(for window: NSWindow?) -> NSScreen {
-        if let win = window, let winScreen = win.screen {
-            return winScreen
-        }
-        if let win = window {
-            let center = NSPoint(x: win.frame.midX, y: win.frame.midY)
-            if let screenWithWin = NSScreen.screens.first(where: { NSMouseInRect(center, $0.frame, false) }) {
-                return screenWithWin
-            }
-        }
-        let mouseLoc = NSEvent.mouseLocation
-        if let screenWithMouse = NSScreen.screens.first(where: { NSMouseInRect(mouseLoc, $0.frame, false) }) {
-            return screenWithMouse
-        }
-        if let dockScreen = NSScreen.screens.first(where: { $0.visibleFrame.minY > $0.frame.minY }) {
-            return dockScreen
-        }
-        return NSScreen.main ?? NSScreen.screens.first ?? NSScreen()
-    }
-
-    func startDockWalking() {
-        stopDockWalking()
-        guard isFloatingMascotVisible, let window = mascotWindow else { return }
-
-        let screen = getDockScreen(for: window)
-        let visible = screen.visibleFrame
-        var currentFrame = window.frame
-        let targetDockY = max(visible.minY, screen.frame.minY) + 2
-
-        let minX = visible.minX + 16
-        let maxX = visible.maxX - window.frame.width - 16
-        guard maxX > minX else { return }
-
-        var targetX = currentFrame.origin.x
-        if targetX < minX || targetX > maxX {
-            targetX = max(minX, min(maxX, targetX))
-        }
-
-        // Nếu bắt đầu ở nửa bên phải màn hình: ưu tiên đi dạo sang trái trước
-        // Nếu bắt đầu ở nửa bên trái: ưu tiên đi dạo sang phải trước
-        let midX = (minX + maxX) / 2.0
-        dockWalkDirection = (targetX > midX) ? -1.0 : 1.0
-
-        dockWalkCurrentX = targetX
-        currentFrame.origin = NSPoint(x: targetX, y: targetDockY)
-        window.setFrameOrigin(currentFrame.origin)
-        updateBubblePosition()
-
-        dockWalkLastTick = Date()
-        dockWalkPauseUntil = nil
-
-        scheduleDockWalk(interval: 1)
-    }
-
-    private func scheduleDockWalk(interval: TimeInterval) {
-        guard dockWalkTimer == nil || dockWalkTimerInterval != interval else { return }
-        dockWalkTimer?.invalidate()
-        dockWalkTimerInterval = interval
-        let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.stepDockWalk() }
-        }
-        timer.tolerance = interval * 0.15
-        RunLoop.main.add(timer, forMode: .common)
-        dockWalkTimer = timer
-    }
-
-    func stopDockWalking() {
-        if isDockActuallyWalking { isDockActuallyWalking = false }
-        dockGarden.hide()
-        dockWalkLastTick = nil
-        dockWalkTimer?.invalidate()
-        dockWalkTimer = nil
-        dockWalkPauseUntil = nil
-        dockWalkCurrentX = nil
-        // Khi tắt: Dừng ngay tại vị trí hiện tại và lưu tọa độ
-        if let origin = mascotWindow?.frame.origin {
-            UserDefaults.standard.set(Double(origin.x), forKey: "FloatingMascotX")
-            UserDefaults.standard.set(Double(origin.y), forKey: "FloatingMascotY")
-        }
-    }
-
-    private func stepDockWalk() {
-        let now = Date()
-        let delta = min(0.10, max(0.001, now.timeIntervalSince(dockWalkLastTick ?? now)))
-        dockWalkLastTick = now
-
-        dockGarden.hide()
-        // Walk and scenery pause as soon as the user resumes interaction.
-        guard !running, !busy, !isMascotHovered, !isBubbleHovered, !isBubbleVisible,
-              !ConversationController.shared.active,
-              MascotIdlePolicy.systemIdleSeconds >= MascotIdlePolicy.idleThreshold,
-              NSEvent.pressedMouseButtons == 0, let window = mascotWindow,
-              window.isVisible, window.occlusionState.contains(.visible),
-              !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
-            if isDockActuallyWalking { isDockActuallyWalking = false }
-            scheduleDockWalk(interval: 1)
-            return
-        }
-        let conserving = ProcessInfo.processInfo.isLowPowerModeEnabled ||
-            ProcessInfo.processInfo.thermalState == .serious || ProcessInfo.processInfo.thermalState == .critical
-        scheduleDockWalk(interval: conserving ? 1.0 / 12 : 1.0 / 24)
-
-        // Nếu đang tạm dừng nghỉ chân quay người ở 2 mép màn hình
-        if let pauseUntil = dockWalkPauseUntil {
-            if now < pauseUntil {
-                if isDockActuallyWalking { isDockActuallyWalking = false }
-                scheduleDockWalk(interval: min(1, max(0.1, pauseUntil.timeIntervalSince(now))))
-                return
-            } else {
-                dockWalkPauseUntil = nil
-            }
-        }
-
-        let screen = getDockScreen(for: window)
-        let visible = screen.visibleFrame
-        guard visible.width > 200 else { return }
-
-        let minX = visible.minX + 16
-        let maxX = visible.maxX - window.frame.width - 16
-        guard maxX > minX else { return }
-
-        // Nếu người dùng vừa kéo thả cửa sổ di chuyển đi nơi khác, đồng bộ lại tọa độ
-        var currentX = dockWalkCurrentX ?? window.frame.origin.x
-        if abs(currentX - window.frame.origin.x) > 24.0 {
-            currentX = window.frame.origin.x
-        }
-
-        if !isDockActuallyWalking { isDockActuallyWalking = true }
-        // Tốc độ bước chân tự nhiên: 42 pt/s, giảm tốc êm ái khi sát mép
-        let edgeDistance = max(0, min(currentX - minX, maxX - currentX))
-        let ramp = min(1.0, max(0.65, edgeDistance / 30.0))
-        let stepSpeed = CGFloat(delta) * (42.0 * ramp)
-
-        currentX += dockWalkDirection * stepSpeed
-
-        // Kiểm tra chạm mép phải (chỉ khi đang đi sang phải)
-        if currentX >= maxX && dockWalkDirection > 0 {
-            currentX = maxX
-            dockWalkDirection = -1.0
-            dockWalkPauseUntil = Date().addingTimeInterval(1.2) // Dừng 1.2s ngắm nhìn chào trước khi quay lại
-        }
-        // Kiểm tra chạm mép trái (chỉ khi đang đi sang trái)
-        else if currentX <= minX && dockWalkDirection < 0 {
-            currentX = minX
-            dockWalkDirection = 1.0
-            dockWalkPauseUntil = Date().addingTimeInterval(1.2) // Dừng 1.2s ngắm nhìn chào trước khi quay lại
-        }
-
-        dockWalkDistance += abs(currentX - (dockWalkCurrentX ?? currentX))
-        dockWalkCurrentX = currentX
-
-        var origin = window.frame.origin
-        origin.x = round(currentX)
-        origin.y = max(visible.minY, screen.frame.minY) + 2 // Neo sát viền Dock
-        if window.frame.origin != origin { window.setFrameOrigin(origin) }
-
-        if isBubbleVisible {
-            updateBubblePosition()
         }
     }
 
@@ -2652,109 +2234,10 @@ enum AppPermissionType {
         saveCurrentSession(notes: existing + (existing.isEmpty ? "" : "\n\n") + "Trợ lý\n" + text)
         subtitleQuick.status = storageError == nil ? "Đã lưu vào ghi chú." : "Chưa lưu được ghi chú."
     }
-    weak var mainWindow: NSWindow?
-    private let windowDelegate = MainWindowDelegate()
-    private var dashboardRequested = false
-
-    func attachMainWindow(_ window: NSWindow) {
-        // SwiftUI calls this again as live captions update. Register once so
-        // updates cannot bring back a dashboard the user has closed.
-        guard mainWindow !== window else { return }
-        self.mainWindow = window
-        if !UserDefaults.standard.bool(forKey: "DashboardCompactSizeV6"), let screen = window.screen ?? NSScreen.main {
-            let area = screen.visibleFrame.insetBy(dx: 16, dy: 16)
-            let width = min(area.width, 1160)
-            let height = min(area.height, 740)
-            window.setFrame(NSRect(x: area.midX - width / 2, y: area.midY - height / 2, width: width, height: height), display: true)
-            UserDefaults.standard.set(true, forKey: "DashboardCompactSizeV6")
-        }
-        window.isReleasedWhenClosed = false
-        window.delegate = windowDelegate
-        if dashboardRequested {
-            window.makeKeyAndOrderFront(nil)
-        } else {
-            window.orderOut(nil)
-            // WindowGroup may order its initial window after the accessor runs.
-            DispatchQueue.main.async { [weak self, weak window] in
-                guard self?.dashboardRequested == false else { return }
-                window?.orderOut(nil)
-            }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self, weak window] in
-                guard let self, !self.dashboardRequested else { return }
-                window?.orderOut(nil)
-                NSApp.setActivationPolicy(.accessory)
-            }
-        }
-    }
-
+    /// Launch: a menu bar app with the mascot, unless the user hid it (FR-022a, FR-022d).
     func prepareMascotFirstLaunch() {
-        guard !dashboardRequested else { return }
         NSApp.setActivationPolicy(.accessory)
-        showFloatingMascot()
-        mainWindow?.orderOut(nil)
-        DispatchQueue.main.async { [weak self] in
-            guard let self, !self.dashboardRequested else { return }
-            self.mainWindow?.orderOut(nil)
-            NSApp.setActivationPolicy(.accessory)
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
-            guard let self, !self.dashboardRequested else { return }
-            self.mainWindow?.orderOut(nil)
-            NSApp.setActivationPolicy(.accessory)
-        }
-    }
-
-    func showMainWindow(preservingMiniReader: Bool = false) {
-        mascotQuickSubtitle.hideCompact()
-        hideOverlay()
-        ConversationMiniChat.shared.hide()
-        miniTools.hide(stopMiniReader: !preservingMiniReader)
-        dashboardRequested = true
-        NSApp.setActivationPolicy(.regular)
-        NSApp.activate(ignoringOtherApps: true)
-        if let mainWindow {
-            mainWindow.makeKeyAndOrderFront(nil)
-            return
-        }
-        if let window = NSApp.windows.first(where: { !($0 is NSPanel) && $0.title != "Phụ đề trực tiếp" }) {
-            mainWindow = window
-            window.isReleasedWhenClosed = false
-            window.delegate = windowDelegate
-            window.makeKeyAndOrderFront(nil)
-        }
-    }
-}
-
-// MARK: - Main Window Management & Lifecycle
-
-@MainActor
-final class MainWindowDelegate: NSObject, NSWindowDelegate {
-    func windowShouldClose(_ sender: NSWindow) -> Bool {
-        sender.orderOut(nil)
-        NSApp.setActivationPolicy(.accessory)
-        if let model = MeetingModel.shared, ConversationController.shared.active {
-            model.miniTools.show(.conversation, model: model)
-        }
-        return false
-    }
-    func windowDidBecomeKey(_ notification: Notification) {
-        ConversationMiniChat.shared.hide()
-    }
-}
-
-struct WindowAccessor: NSViewRepresentable {
-    let callback: (NSWindow) -> Void
-
-    func makeNSView(context: Context) -> NSView {
-        let view = MainWindowAttachView()
-        view.onWindowChange = callback
-        return view
-    }
-
-    func updateNSView(_ nsView: NSView, context: Context) {
-        if let window = nsView.window {
-            callback(window)
-        }
+        if MenuBarPanelPreferences().mascotVisible { showFloatingMascot() }
     }
 }
 
@@ -2763,18 +2246,32 @@ enum AppReopenPolicy {
         guard let suppressUntil else { return true }
         return now >= suppressUntil
     }
-}
 
-private final class MainWindowAttachView: NSView {
-    var onWindowChange: ((NSWindow) -> Void)?
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        if let window { onWindowChange?(window) }
+    static let firstLaunchKey = "TransTools_HasCompletedFirstLaunch"
+    /// Decided once in `TransToolsApp.init`, before anything else writes settings.
+    private(set) static var isFirstLaunch = false
+
+    /// True exactly once: the first launch after installing, which opens the dashboard.
+    /// Later launches stay in the background until the user opens the app. Installs
+    /// upgraded from a version without this flag already have "TransTools_" settings,
+    /// so they are not treated as new.
+    static func consumeFirstLaunch(defaults: UserDefaults = .standard) -> Bool {
+        guard !defaults.bool(forKey: firstLaunchKey) else { return false }
+        let upgraded = defaults.dictionaryRepresentation().keys.contains { $0.hasPrefix("TransTools_") && $0 != firstLaunchKey }
+        defaults.set(true, forKey: firstLaunchKey)
+        return !upgraded
+    }
+
+    static func recordLaunch(defaults: UserDefaults = .standard) {
+        isFirstLaunch = consumeFirstLaunch(defaults: defaults)
     }
 }
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    static weak var shared: AppDelegate?
+    /// The app's model, created in `TransToolsApp.init` before any scene exists.
+    static var launchModel: MeetingModel?
     var model: MeetingModel? {
         didSet {
             if let model {
@@ -2787,14 +2284,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var didInitializeStartupPresentation = false
     private var suppressReopenUntil: Date?
 
+    static func suppressReopen(for duration: TimeInterval = 2.0) {
+        shared?.suppressReopenUntil = Date().addingTimeInterval(duration)
+    }
+
     func applicationWillFinishLaunching(_ notification: Notification) {
+        AppDelegate.shared = self
         // Start as a menu-bar/mascot utility. The dashboard switches to regular
         // activation only when the user explicitly opens it.
         NSApp.setActivationPolicy(.accessory)
+        // No main window (FR-022a): shared code that asks for one gets the Settings window if open.
+        AppHostBridge.mainWindowProvider = { NSApp.windows.first { $0.identifier?.rawValue == "transtools-settings" && $0.isVisible } }
+        AppHostBridge.isEcoModeProvider = { MeetingModel.shared?.isEcoModeEnabled ?? false }
+        AppHostBridge.suppressReopenHandler = { AppDelegate.suppressReopen(for: $0) }
+        AppHostBridge.closeMenuBarPanelHandler = { MenuBarManager.shared.closePanel() }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if let bundleID = Bundle.main.bundleIdentifier {
+            let myPID = ProcessInfo.processInfo.processIdentifier
+            for other in NSRunningApplication.runningApplications(withBundleIdentifier: bundleID) where other.processIdentifier != myPID {
+                other.terminate()
+            }
+        }
         didFinishLaunching = true
+        if model == nil, let launchModel = Self.launchModel { model = launchModel }
+        PanelRouter.launchedAt = Date()
+        PanelSnapshot.runIfRequested(model: model)
+        MascotGallerySnapshot.runIfRequested(model: model)
+        SettingsSnapshot.runIfRequested(model: model)
+        SnowfallOverlay.shared.start()
+        TranslationProbe.runIfRequested()
+        OCRProbe.runIfRequested()
+        PanelRouter.openSettingsWindow = { [weak self] in
+            guard let model = self?.model else { return }
+            SettingsWindowController.shared.show(model: model)
+        }
         // Launch Services can send an immediate reopen event as part of app
         // launch. Let the mascot-first presentation settle before treating a
         // later Dock click as an explicit request for the dashboard.
@@ -2808,7 +2333,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         DispatchQueue.main.async { [weak model] in
             guard let model else { return }
             model.checkAllPermissions()
+            TranslationHostPanel.shared.start(model: model)
             model.prepareMascotFirstLaunch()
+            // The first launch after installing opens the Meeting panel so the user sees where
+            // the app lives; afterwards it starts quietly in the menu bar.
+            if AppReopenPolicy.isFirstLaunch || ProcessInfo.processInfo.arguments.contains("--open-dashboard") {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { PanelRouter.open(.meeting) }
+            }
         }
     }
 
@@ -2821,7 +2352,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Task {
             let saved = await model.prepareForTermination()
             terminationPending = false
-            if !saved { model.showMainWindow() }
+            // The save error shows in the Meeting panel (research R12).
+            if !saved { PanelRouter.open(.meeting) }
             sender.reply(toApplicationShouldTerminate: saved)
         }
         return .terminateLater
@@ -2833,7 +2365,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         if AppReopenPolicy.shouldOpenDashboard(now: Date(), suppressUntil: suppressReopenUntil) {
-            model?.showMainWindow()
+            PanelRouter.open(.meeting)
         }
         return true
     }
@@ -2842,30 +2374,101 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 // MARK: - Menu Bar Status Item (Tray Icon) Manager
 
 @MainActor
+final class TransToolsMenuBarPanel: NSPanel {
+    init(contentRect: NSRect) {
+        super.init(
+            contentRect: contentRect,
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        self.isFloatingPanel = true
+        self.level = .statusBar
+        self.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        self.isOpaque = false
+        self.backgroundColor = .clear
+        self.hasShadow = true
+        self.animationBehavior = .none
+    }
+
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { true }
+
+    override func cancelOperation(_ sender: Any?) {
+        MenuBarManager.shared.closePanel()
+    }
+}
+
+@MainActor
 final class MenuBarManager: NSObject, NSMenuDelegate {
     static let shared = MenuBarManager()
     private var statusItem: NSStatusItem?
+    private var panel: TransToolsMenuBarPanel?
+    private var hostingController: NSHostingController<MenuBarMeetingPanelView>?
+    private var contentSizeObservation: NSKeyValueObservation?
+    private var globalDismissMonitor: Any?
+    private var localDismissMonitor: Any?
+    private let contextMenu = NSMenu()
     private weak var model: MeetingModel?
     var meetingRunning: Bool { model?.running == true }
-    var voiceScriptAI: (provider: AIProvider, model: String, key: String)? { model?.configuredAI }
+    var voiceScriptAI: (provider: AIProvider, model: String, key: String)? { model?.generativeAI }
     private var cancellables = Set<AnyCancellable>()
+
+    var isPanelVisible: Bool {
+        panel?.isVisible == true
+    }
+
+    /// Where the tool panel sits when opened from the menu bar: beside the visible Meeting panel,
+    /// or else under the status item.
+    var anchorFrameForToolPanel: CGRect? {
+        if let panel, panel.isVisible { return panel.frame }
+        guard let button = statusItem?.button, let window = button.window else { return nil }
+        return window.convertToScreen(button.convert(button.bounds, to: nil))
+    }
+
+    var anchorScreen: NSScreen? { statusItem?.button?.window?.screen ?? panel?.screen }
+
+    /// Opens the Meeting panel from anywhere (mascot wheel, router, ⌥M); keeps it open if shown.
+    func showPanelFromAnywhere() {
+        guard let button = statusItem?.button else { return }
+        if !isPanelVisible { showPanel(relativeTo: button) } else { panel?.makeKeyAndOrderFront(nil) }
+    }
 
     func setup(with model: MeetingModel) {
         self.model = model
+        cancellables.removeAll()
+        makePanel(model: model)
+
+        contextMenu.delegate = self
 
         if statusItem == nil {
-            let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+            // Without an autosave name macOS drops the icon at the far-left end on every
+            // launch. Seed a spot right next to Wi-Fi (positions are points from the right
+            // edge; Wi-Fi sits around 216); a later ⌘-drag by the user overwrites it.
+            let autosaveName = "TransTools.MainStatusItem"
+            let positionKey = "NSStatusItem Preferred Position \(autosaveName)"
+            if UserDefaults.standard.object(forKey: positionKey) == nil {
+                UserDefaults.standard.set(240, forKey: positionKey)
+            }
+            let item = NSStatusBar.system.statusItem(withLength: 32)
+            item.autosaveName = autosaveName
             if let button = item.button {
                 button.imagePosition = .imageOnly
-                button.toolTip = "Trans Tools - Phiên dịch cuộc họp & Trợ lý \(MascotIdentity.name)"
+                button.imageScaling = .scaleProportionallyDown
+                button.toolTip = "Trans Tools - Phiên dịch cuộc họp & Tiện ích Hệ thống"
+                button.target = self
+                button.action = #selector(statusItemClicked(_:))
+                button.sendAction(on: [.leftMouseDown, .rightMouseDown])
             }
-            let menu = NSMenu()
-            menu.delegate = self
-            item.menu = menu
             self.statusItem = item
+        } else {
+            statusItem?.length = 32
+            if let button = statusItem?.button {
+                button.imageScaling = .scaleProportionallyDown
+                button.sendAction(on: [.leftMouseDown, .rightMouseDown])
+            }
         }
 
-        cancellables.removeAll()
         model.$running
             .receive(on: RunLoop.main)
             .sink { [weak self] isRunning in
@@ -2876,208 +2479,285 @@ final class MenuBarManager: NSObject, NSMenuDelegate {
         updateStatusIcon(isRunning: model.running)
     }
 
+    private var lastToggleTime: TimeInterval = 0
+
+    @objc private func statusItemClicked(_ sender: NSStatusBarButton) {
+        let event = NSApp.currentEvent
+        if event?.type == .rightMouseDown || event?.type == .rightMouseUp || event?.modifierFlags.contains(.control) == true {
+            closePanel()
+            contextMenu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.height + 4), in: sender)
+            return
+        }
+
+        let now = CACurrentMediaTime()
+        guard now - lastToggleTime > 0.15 else { return }
+        lastToggleTime = now
+
+        if isPanelVisible {
+            closePanel()
+        } else {
+            showPanel(relativeTo: sender)
+        }
+    }
+
+    func toggleQuickPanel() {
+        guard let button = statusItem?.button else { return }
+        if isPanelVisible { closePanel() } else { showPanel(relativeTo: button) }
+    }
+
+    func showPanel(relativeTo sender: NSStatusBarButton) {
+        sender.highlight(true)
+
+        if panel == nil, let model = self.model { makePanel(model: model) }
+        guard let panel = self.panel else { return }
+
+        placePanel()
+        // A short fade instead of popping in; none with Reduce Motion.
+        let fades = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if fades { panel.alphaValue = 0 }
+        panel.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        if fades {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.14
+                context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                panel.animator().alphaValue = 1
+            }
+        }
+        PanelAnnouncer.announce("Bảng Cuộc họp")
+
+        startDismissalMonitors()
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.isPanelVisible else { return }
+            self.placePanel()
+        }
+    }
+
+    private func makePanel(model: MeetingModel) {
+        let panelWindow = TransToolsMenuBarPanel(
+            contentRect: NSRect(x: 0, y: 0, width: MenuBarMeetingPanelView.width, height: 560)
+        )
+        panelWindow.title = "Bảng Cuộc họp"
+        panelWindow.setAccessibilityLabel("Bảng Cuộc họp")
+        let hosting = NSHostingController(
+            rootView: MenuBarMeetingPanelView(
+                model: model,
+                onClose: { [weak self] in
+                    self?.closePanel()
+                }
+            )
+        )
+        // Do not let NSHostingController auto-resize the NSPanel from its bottom-left origin;
+        // placePanel() explicitly sizes and anchors the top edge flush under the menu bar.
+        // `.preferredContentSize` only reports the new size (observed below), so the panel
+        // grows when content appears, such as the headphone warning, instead of clipping its bottom.
+        hosting.sizingOptions = [.preferredContentSize]
+        panelWindow.contentViewController = hosting
+        contentSizeObservation = hosting.observe(\.preferredContentSize) { [weak self] _, _ in
+            Task { @MainActor in
+                guard let self, self.isPanelVisible else { return }
+                self.placePanel()
+            }
+        }
+        self.hostingController = hosting
+        self.panel = panelWindow
+    }
+
+    /// Sizes the panel to its content and hangs it from the status item, top edge on the menu bar.
+    private func placePanel() {
+        guard let panel, let hosting = hostingController else { return }
+        let button = statusItem?.button
+        let buttonWindow = button?.window
+        let rawAnchor: CGRect = if let button, let buttonWindow {
+            buttonWindow.convertToScreen(button.convert(button.bounds, to: nil))
+        } else {
+            .zero
+        }
+
+        let candidateScreen = buttonWindow?.screen
+            ?? PopupPresentation.screen(for: rawAnchor.width > 1 ? rawAnchor : nil)
+            ?? NSScreen.main
+            ?? NSScreen.screens.first
+        guard let screen = candidateScreen else { return }
+
+        let visible = screen.visibleFrame
+        let isValidAnchor = rawAnchor.width > 1
+            && rawAnchor.height > 1
+            && rawAnchor.minY >= visible.maxY - 40
+            && rawAnchor.minY <= visible.maxY + 80
+            && rawAnchor.midX >= visible.minX - 40
+            && rawAnchor.midX <= visible.maxX + 40
+
+        let anchor: CGRect
+        if isValidAnchor {
+            anchor = rawAnchor
+        } else {
+            let mouse = NSEvent.mouseLocation
+            let mouseInMenuBar = mouse.y >= visible.maxY - 12 && mouse.x >= visible.minX && mouse.x <= visible.maxX
+            let fallbackX = mouseInMenuBar ? mouse.x : (visible.maxX - 36)
+            anchor = CGRect(x: fallbackX - 14, y: visible.maxY, width: 28, height: 22)
+        }
+
+        let width = min(MenuBarMeetingPanelView.width, max(1, visible.width - 24))
+        // A small gap under the menu bar, bridged by the panel's arrow (like a popover).
+        let gap = MenuBarMeetingPanelView.menuBarGap
+        let topEdge = min(anchor.minY, visible.maxY) - gap
+        // Up to 70% of the screen (research R13).
+        let maxHeight = max(200, min(topEdge - visible.minY - 12, visible.height * 0.7))
+        let fitted = hosting.sizeThatFits(in: CGSize(width: width, height: maxHeight))
+        let height = min(max(fitted.height.rounded(.up), 200), maxHeight)
+        let lowered = CGRect(x: anchor.minX, y: topEdge, width: anchor.width, height: anchor.height)
+        let frame = PopupPlacementResolver.menubar(anchor: lowered,
+                                                   size: CGSize(width: width, height: height), in: visible)
+        let arrowX = (anchor.midX - frame.minX).rounded()
+        if MenuBarPanelArrow.shared.x != arrowX {
+            MenuBarPanelArrow.shared.x = arrowX
+            // The window shadow follows the drawn outline; redo it once the arrow has moved.
+            DispatchQueue.main.async { panel.invalidateShadow() }
+        }
+        if panel.frame != frame { panel.setFrame(frame, display: true, animate: false) }
+    }
+
+    func closePanel() {
+        stopDismissalMonitors()
+        statusItem?.button?.highlight(false)
+        panel?.orderOut(nil)
+        if !SettingsWindowController.shared.isOpen {
+            NSApp.setActivationPolicy(.accessory)
+        }
+    }
+
+    /// Clicks in our own floating panels (tool panel, subtitles, mascot) do not close the
+    /// Meeting panel, and a pinned panel never closes on an outside click.
+    private func shouldKeepOpen(for window: NSWindow?) -> Bool {
+        if MenuBarPanelPreferences().pinned { return true }
+        guard let window else { return false }
+        return window === panel || window is MascotToolPanel || window is NSPanel
+    }
+
+    private func startDismissalMonitors() {
+        stopDismissalMonitors()
+
+        globalDismissMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+            guard let self = self, self.isPanelVisible, !MenuBarPanelPreferences().pinned else { return }
+            if let button = self.statusItem?.button, let buttonWindow = button.window {
+                let mouseLoc = NSEvent.mouseLocation
+                let buttonScreenRect = buttonWindow.convertToScreen(button.convert(button.bounds, to: nil))
+                if buttonScreenRect.insetBy(dx: -3, dy: -3).contains(mouseLoc) {
+                    return
+                }
+            }
+            self.closePanel()
+        }
+
+        localDismissMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
+            guard let self = self, self.isPanelVisible else { return event }
+            if self.shouldKeepOpen(for: event.window) {
+                return event
+            }
+            if let button = self.statusItem?.button, let buttonWindow = button.window {
+                let mouseLoc = NSEvent.mouseLocation
+                let buttonScreenRect = buttonWindow.convertToScreen(button.convert(button.bounds, to: nil))
+                if buttonScreenRect.insetBy(dx: -3, dy: -3).contains(mouseLoc) {
+                    return event
+                }
+            }
+            self.closePanel()
+            return event
+        }
+    }
+
+    private func stopDismissalMonitors() {
+        if let gm = globalDismissMonitor {
+            NSEvent.removeMonitor(gm)
+            globalDismissMonitor = nil
+        }
+        if let lm = localDismissMonitor {
+            NSEvent.removeMonitor(lm)
+            localDismissMonitor = nil
+        }
+    }
+
     func updateStatusIcon(isRunning: Bool) {
         guard let button = statusItem?.button else { return }
-        if isRunning {
-            let config = NSImage.SymbolConfiguration(paletteColors: [NSColor.systemGreen])
-            if let liveImg = NSImage(systemSymbolName: "captions.bubble.fill", accessibilityDescription: "Trans Tools (Đang dịch)")?.withSymbolConfiguration(config) {
-                liveImg.isTemplate = false
-                button.image = liveImg
-            } else {
-                let img = NSImage(systemSymbolName: "captions.bubble.fill", accessibilityDescription: "Trans Tools (Đang dịch)")
-                img?.isTemplate = true
-                button.image = img
-            }
-            button.toolTip = "Trans Tools: Đang nghe & phiên dịch cuộc họp (LIVE) 🟢"
-        } else {
-            let img = NSImage(systemSymbolName: "captions.bubble", accessibilityDescription: "Trans Tools")
-            img?.isTemplate = true
-            button.image = img
-            button.toolTip = "Trans Tools - Phiên dịch cuộc họp & Trợ lý \(MascotIdentity.name)"
-        }
+        button.image = MascotMenuBarIcon.image(live: isRunning)
+        button.toolTip = isRunning
+            ? "Trans Tools: Đang nghe & phiên dịch cuộc họp (LIVE) 🟢"
+            : "Trans Tools - Phiên dịch cuộc họp & Tiện ích Hệ thống"
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
         guard let model = self.model else { return }
 
-        // 1. Header: Live Status
-        let statusTitle = model.running ? "Trans Tools • Đang dịch trực tiếp" : "Trans Tools • Sẵn sàng"
-        let headerItem = NSMenuItem(title: statusTitle, action: nil, keyEquivalent: "")
-        if let icon = NSApp.applicationIconImage?.copy() as? NSImage {
-            icon.size = NSSize(width: 20, height: 20)
-            icon.isTemplate = false
-            headerItem.image = icon
-        }
-        headerItem.isEnabled = false
-        menu.addItem(headerItem)
-
-        if model.running {
-            let sourceDesc = "   Nguồn: \(model.currentSourceName())"
-            let sourceItem = NSMenuItem(title: sourceDesc, action: nil, keyEquivalent: "")
-            sourceItem.isEnabled = false
-            menu.addItem(sourceItem)
+        func add(_ title: String, _ symbol: String?, _ action: Selector?, key: String = "",
+                 modifiers: NSEvent.ModifierFlags = [.command], state: Bool? = nil, enabled: Bool = true,
+                 represented: Any? = nil, to target: NSMenu? = nil) {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+            item.keyEquivalentModifierMask = modifiers
+            item.target = self
+            item.isEnabled = enabled && action != nil
+            item.representedObject = represented
+            if let state { item.state = state ? .on : .off }
+            if let symbol { item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) }
+            (target ?? menu).addItem(item)
         }
 
-        menu.addItem(NSMenuItem.separator())
+        // Status (contracts/shell-ui.md §5)
+        let status = NSMenuItem(title: model.running ? "Trans Tools · Đang dịch cuộc họp" : "Trans Tools · Sẵn sàng",
+                                action: nil, keyEquivalent: "")
+        status.isEnabled = false
+        menu.addItem(status)
+        menu.addItem(.separator())
 
-        // 2. Open / Hide Main Window
-        let isWindowVisible = model.mainWindow?.isVisible ?? false
-        let windowTitle = isWindowVisible ? "Ẩn bảng điều khiển chính" : "Mở bảng điều khiển chính"
-        let windowItem = NSMenuItem(title: windowTitle, action: #selector(toggleMainWindowAction), keyEquivalent: "m")
-        windowItem.target = self
-        if let img = NSImage(systemSymbolName: "macwindow", accessibilityDescription: nil) {
-            windowItem.image = img
-        }
-        menu.addItem(windowItem)
-
-        menu.addItem(NSMenuItem.separator())
-
-        // 3. Start / Stop Recording & Translation
-        let runTitle = model.running ? "Tạm dừng phiên dịch" : "Bắt đầu phiên dịch"
-        let runIconName = model.running ? "stop.circle.fill" : "play.circle.fill"
-        let runItem = NSMenuItem(title: runTitle, action: #selector(toggleRunningAction), keyEquivalent: "r")
-        runItem.target = self
-        if let img = NSImage(systemSymbolName: runIconName, accessibilityDescription: nil) {
-            runItem.image = img
-        }
-        menu.addItem(runItem)
-
-        // 3b. Screen OCR Translate
-        let ocrItem = NSMenuItem(title: "Chụp & Dịch màn hình (OCR) · Option + S", action: #selector(triggerOCRAction), keyEquivalent: "")
-        ocrItem.target = self
-        if let img = NSImage(systemSymbolName: "text.viewfinder", accessibilityDescription: nil) {
-            ocrItem.image = img
-        }
-        menu.addItem(ocrItem)
-
-        // 4. Subtitle Overlay HUD toggle
-        let isOverlayOn = model.isOverlayVisible
-        let overlayItem = NSMenuItem(title: "Phụ đề nổi (HUD)", action: #selector(toggleOverlayAction), keyEquivalent: "h")
-        overlayItem.target = self
-        overlayItem.state = isOverlayOn ? .on : .off
-        if let img = NSImage(systemSymbolName: "pip.enter", accessibilityDescription: nil) {
-            overlayItem.image = img
-        }
-        menu.addItem(overlayItem)
-
-        // 4b. Chế độ hiển thị phụ đề (Song ngữ, Gốc CC 0ms, Bản dịch)
+        // Meeting
+        add("Mở bảng Cuộc họp (⌥M)", "rectangle.topthird.inset.filled", #selector(openMeetingPanelAction))
+        add(model.running ? "Dừng cuộc họp" : "Bắt đầu cuộc họp", model.running ? "stop.circle" : "play.circle",
+            #selector(toggleRunningAction), key: "r", modifiers: [.command, .shift], enabled: !model.busy)
+        add(model.isOverlayVisible ? "Ẩn phụ đề nổi" : "Hiện phụ đề nổi", "captions.bubble",
+            #selector(toggleOverlayAction), key: "t", modifiers: [.command, .shift])
+        add(model.meStreamEnabled ? "Tắt luồng micro (Tôi)" : "Bật luồng micro (Tôi)", "mic",
+            #selector(toggleMeStreamAction), key: "m", modifiers: [.command, .shift],
+            enabled: !model.running && model.source != MeetingStreamConfig.microphoneSource)
+        add(model.subtitlePinned ? "Bỏ ghim phụ đề" : "Ghim phụ đề", "pin",
+            #selector(togglePinAction), key: "l", modifiers: [.command, .shift])
         let modeMenu = NSMenu(title: "Chế độ phụ đề")
         for mode in SubtitleDisplayMode.allCases {
-            let item = NSMenuItem(title: mode.title, action: #selector(setSubtitleModeAction(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = mode
-            item.state = (model.subtitleMode == mode) ? .on : .off
-            if let img = NSImage(systemSymbolName: mode.icon, accessibilityDescription: nil) {
-                item.image = img
-            }
-            modeMenu.addItem(item)
+            add(mode.title, mode.icon, #selector(setSubtitleModeAction(_:)), state: model.subtitleMode == mode,
+                represented: mode, to: modeMenu)
         }
-        let modeItem = NSMenuItem(title: "Chế độ: \(model.subtitleMode.shortTitle)", action: nil, keyEquivalent: "")
+        let modeItem = NSMenuItem(title: "Chế độ phụ đề: \(model.subtitleMode.shortTitle)", action: nil, keyEquivalent: "")
+        modeItem.image = NSImage(systemSymbolName: model.subtitleMode.icon, accessibilityDescription: nil)
         modeItem.submenu = modeMenu
-        if let img = NSImage(systemSymbolName: model.subtitleMode.icon, accessibilityDescription: nil) {
-            modeItem.image = img
-        }
         menu.addItem(modeItem)
+        menu.addItem(.separator())
 
-        // 5. Chip Chip Companion toggle
-        let isMimoOn = model.isFloatingMascotVisible
-        let mimoItem = NSMenuItem(title: "Trợ lý \(MascotIdentity.name)", action: #selector(toggleMimoAction), keyEquivalent: "")
-        mimoItem.target = self
-        mimoItem.state = isMimoOn ? .on : .off
-        if let img = NSImage(systemSymbolName: "sparkles.tv", accessibilityDescription: nil) {
-            mimoItem.image = img
+        // Tools (FR-022c)
+        for tool in [ToolKind.translation, .notebook, .learning, .conversation, .reader] {
+            add(tool.title, tool.icon, #selector(openToolAction(_:)), represented: tool.rawValue)
         }
-        menu.addItem(mimoItem)
+        add("Chụp và dịch màn hình (⌥S)", "text.viewfinder", #selector(triggerOCRAction))
+        add("Dịch nội dung clipboard", "doc.on.clipboard", #selector(translateClipboardAction))
+        add("Bảng lệnh", "command", #selector(openCommandPaletteAction), key: "k")
+        menu.addItem(.separator())
 
-        if isMimoOn {
-            let snapItem = NSMenuItem(title: "   Đưa \(MascotIdentity.name) về góc màn hình", action: #selector(snapMimoAction), keyEquivalent: "")
-            snapItem.target = self
-            if let img = NSImage(systemSymbolName: "arrow.down.forward.and.arrow.up.backward", accessibilityDescription: nil) {
-                snapItem.image = img
-            }
-            menu.addItem(snapItem)
+        // Mascot (FR-022d)
+        add(model.isFloatingMascotVisible ? "Ẩn \(MascotIdentity.name)" : "Hiện \(MascotIdentity.name)", "sparkles",
+            #selector(toggleMimoAction), state: model.isFloatingMascotVisible)
+        if model.isFloatingMascotVisible {
+            add("Đưa \(MascotIdentity.name) về góc màn hình", "arrow.down.forward.and.arrow.up.backward", #selector(snapMimoAction))
         }
+        menu.addItem(.separator())
 
-        menu.addItem(NSMenuItem.separator())
-
-        // 6. Sổ tay / Lịch sử cuộc họp
-        let sessionCount = model.sessions.count
-        let notebookTitle = sessionCount > 0 ? "Sổ tay cuộc họp (\(sessionCount) phiên)" : "Sổ tay cuộc họp"
-        let notebookItem = NSMenuItem(title: notebookTitle, action: #selector(openNotebookAction), keyEquivalent: "n")
-        notebookItem.target = self
-        if let img = NSImage(systemSymbolName: "book.closed", accessibilityDescription: nil) {
-            notebookItem.image = img
-        }
-        menu.addItem(notebookItem)
-
-        // 7. Cài đặt & Cấu hình AI
-        let settingsItem = NSMenuItem(title: "Cài đặt & Cấu hình AI...", action: #selector(openSettingsAction), keyEquivalent: ",")
-        settingsItem.target = self
-        if let img = NSImage(systemSymbolName: "gearshape", accessibilityDescription: nil) {
-            settingsItem.image = img
-        }
-        menu.addItem(settingsItem)
-
-        // 7b. Giọng đọc & Phát âm (TTS)
-        let speechItem = NSMenuItem(title: "Giọng đọc & Phát âm (TTS)...", action: #selector(openSpeechSettingsAction), keyEquivalent: "")
-        speechItem.target = self
-        if let img = NSImage(systemSymbolName: "waveform", accessibilityDescription: nil) {
-            speechItem.image = img
-        }
-        menu.addItem(speechItem)
-
-        // 8. Kiểm tra bản cập nhật mới
-        let updateItem = NSMenuItem(title: "Kiểm tra bản cập nhật mới...", action: #selector(checkForUpdatesAction), keyEquivalent: "u")
-        updateItem.target = self
-        if let img = NSImage(systemSymbolName: "arrow.triangle.2.circlepath", accessibilityDescription: nil) {
-            updateItem.image = img
-        }
-        menu.addItem(updateItem)
-
-        // 9. Giới thiệu TransTools
-        let aboutItem = NSMenuItem(title: "Giới thiệu TransTools...", action: #selector(openAboutAction), keyEquivalent: "")
-        aboutItem.target = self
-        if let img = NSImage(systemSymbolName: "info.circle", accessibilityDescription: nil) {
-            aboutItem.image = img
-        }
-        menu.addItem(aboutItem)
-
-        menu.addItem(NSMenuItem.separator())
-
-        // 10. Câu dịch gần đây (Quick HUD)
-        if !model.captions.isEmpty {
-            let recentHeader = NSMenuItem(title: "Hội thoại gần đây:", action: nil, keyEquivalent: "")
-            recentHeader.isEnabled = false
-            menu.addItem(recentHeader)
-
-            let recentCaps = Array(model.captions.suffix(3))
-            for cap in recentCaps {
-                let origText = cap.original.trimmingCharacters(in: .whitespacesAndNewlines)
-                let transText = cap.vietnamese.trimmingCharacters(in: .whitespacesAndNewlines)
-                let fullText = transText.isEmpty ? origText : "\(origText) → \(transText)"
-                let truncated = fullText.count > 46 ? String(fullText.prefix(43)) + "..." : fullText
-                let capItem = NSMenuItem(title: "   • \(truncated)", action: #selector(copyCaptionTextAction(_:)), keyEquivalent: "")
-                capItem.representedObject = fullText
-                capItem.target = self
-                menu.addItem(capItem)
-            }
-            menu.addItem(NSMenuItem.separator())
-        }
-
-        // 11. Thoát ứng dụng
-        let quitItem = NSMenuItem(title: "Thoát Trans Tools", action: #selector(quitAppAction), keyEquivalent: "q")
-        quitItem.target = self
-        menu.addItem(quitItem)
+        add("Cài đặt…", "gearshape", #selector(openSettingsAction), key: ",")
+        add("Kiểm tra bản cập nhật…", "arrow.triangle.2.circlepath", #selector(checkForUpdatesAction))
+        add("Giới thiệu Trans Tools", "info.circle", #selector(openAboutAction))
+        menu.addItem(.separator())
+        add("Thoát Trans Tools", nil, #selector(quitAppAction), key: "q")
     }
 
-    @objc private func toggleMainWindowAction() {
-        guard let model else { return }
-        if let win = model.mainWindow, win.isVisible {
-            win.orderOut(nil)
-        } else {
-            model.showMainWindow()
-        }
+    @objc private func openMeetingPanelAction() {
+        PanelRouter.open(.meeting)
     }
 
     @objc private func toggleRunningAction() {
@@ -3095,9 +2775,26 @@ final class MenuBarManager: NSObject, NSMenuDelegate {
         model?.toggleOverlay()
     }
 
+    @objc private func toggleMeStreamAction() {
+        model?.meStreamEnabled.toggle()
+    }
+
+    @objc private func togglePinAction() {
+        model?.subtitlePinned.toggle()
+    }
+
     @objc private func setSubtitleModeAction(_ sender: NSMenuItem) {
         guard let mode = sender.representedObject as? SubtitleDisplayMode else { return }
         model?.subtitleMode = mode
+    }
+
+    @objc private func openToolAction(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? Int, let tool = ToolKind(rawValue: raw) else { return }
+        PanelRouter.open(.tool(tool), from: .menuBar)
+    }
+
+    @objc private func openCommandPaletteAction() {
+        CommandPalettePanel.shared.toggle()
     }
 
     @objc private func toggleMimoAction() {
@@ -3108,35 +2805,24 @@ final class MenuBarManager: NSObject, NSMenuDelegate {
         model?.snapMascotToConvenientPosition()
     }
 
-    @objc private func openNotebookAction() {
-        guard let model else { return }
-        model.selectedDashboardTab = 1
-        model.showMainWindow()
-    }
-
     @objc private func openSettingsAction() {
-        guard let model else { return }
-        model.selectedDashboardTab = 4
-        model.showMainWindow()
-    }
-
-    @objc private func openSpeechSettingsAction() {
-        guard let model else { return }
-        model.selectedDashboardTab = 4
-        model.selectedSettingsSection = 3
-        model.showMainWindow()
+        PanelRouter.open(.settings())
     }
 
     @objc private func openAboutAction() {
-        guard let model else { return }
-        model.showAboutSheet = true
-        model.showMainWindow()
+        model?.showAboutSheet = true
+        PanelRouter.open(.settings())
     }
 
     @objc private func checkForUpdatesAction() {
         AppUpdater.shared.showUpdateSheet = true
         AppUpdater.shared.checkForUpdates(userInitiated: true)
-        model?.showMainWindow()
+        PanelRouter.open(.settings())
+    }
+
+    @objc private func translateClipboardAction() {
+        guard let model else { return }
+        model.miniTools.showClipboardTranslation(model: model)
     }
 
     @objc private func triggerOCRAction() {
@@ -3561,63 +3247,6 @@ struct MascotFacialExpressionOverlay: View {
     }
 }
 
-struct AnimatedMascot3DView: View {
-    let size: CGFloat
-    let legSwing: Double
-
-    var body: some View {
-        let w = size * (621.0 / 783.0)
-        let h = size
-        let legW = size * (110.0 / 783.0)
-        let legH = size * (125.0 / 783.0)
-        let leftLegOffsetX = size * (-65.5 / 783.0)
-        let rightLegOffsetX = size * (67.5 / 783.0)
-        let legOffsetY = size * (319.0 / 783.0)
-
-        let leftAngle = legSwing
-        let rightAngle = -legSwing
-
-        let leftLift = (leftAngle > 0 ? CGFloat(abs(sin(leftAngle * .pi / 180.0))) * (size * 0.038) : 0)
-        let rightLift = (rightAngle > 0 ? CGFloat(abs(sin(rightAngle * .pi / 180.0))) * (size * 0.038) : 0)
-
-        ZStack {
-            // 1. Left Leg (behind hip)
-            if let legImg = MascotResourceImages.images["MascotLegLeft"] {
-                Image(nsImage: legImg)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: legW, height: legH)
-                    .rotationEffect(.degrees(leftAngle), anchor: UnitPoint(x: 0.65, y: 0.15))
-                    .offset(x: leftLegOffsetX, y: legOffsetY - leftLift)
-            }
-
-            // 2. Right Leg
-            if let legImg = MascotResourceImages.images["MascotLegRight"] {
-                Image(nsImage: legImg)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: legW, height: legH)
-                    .rotationEffect(.degrees(rightAngle), anchor: UnitPoint(x: 0.35, y: 0.15))
-                    .offset(x: rightLegOffsetX, y: legOffsetY - rightLift)
-            }
-
-            // 3. Body (Torso, head, headphones)
-            if let bodyImg = MascotResourceImages.images["MascotBody"] {
-                Image(nsImage: bodyImg)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: w, height: h)
-            } else if let fullImg = MascotResourceImages.images["Mascot3D"] {
-                Image(nsImage: fullImg)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: w, height: h)
-            }
-        }
-        .frame(width: w, height: h)
-    }
-}
-
 // MARK: - Mimo Companion Avatar View
 
 struct MiniAvatarView: View {
@@ -3648,7 +3277,13 @@ struct MiniAvatarView: View {
 
     var body: some View {
         ZStack {
-            if activeStyle == "sprite", let image = MascotActivityImages.image(activity: activity, working: isWorking, sleeping: isSleeping, walking: isWalking, time: time, reduceMotion: reduceMascotMotion) {
+            if let species = MascotSpecies.drawn(style) {
+                CritterMascotView(species: species, size: size,
+                                  pose: CritterPose(working: isWorking, sleeping: isSleeping, walking: isWalking,
+                                                    towardRight: walkingTowardRight || facing.map { [.right, .frontRight, .backRight].contains($0) } ?? false,
+                                                    activity: activity),
+                                  time: time ?? 0)
+            } else if activeStyle == "sprite", let image = MascotActivityImages.image(activity: activity, working: isWorking, sleeping: isSleeping, walking: isWalking, time: time, reduceMotion: reduceMascotMotion) {
                 Image(nsImage: image).resizable().scaledToFit()
                     // Constrain both dimensions: a height-only resizable image
                     // can report the full launcher width despite drawing a
@@ -3660,34 +3295,8 @@ struct MiniAvatarView: View {
                     .resizable()
                     .scaledToFit()
                     .frame(width: size * seedling.size.width / max(seedling.size.height, 1), height: size)
-            } else if isSleeping {
-                if let nsImage = MascotResourceImages.images["MascotSleeping"] ?? MascotResourceImages.images["Mascot3D"] {
-                    Image(nsImage: nsImage)
-                        .interpolation(.high)
-                        .resizable()
-                        .scaledToFit()
-                        .frame(height: size * 0.90)
-                } else {
-                    AppLogoView(size: size)
-                }
-            } else if isBackView {
-                MascotAngleView(facing: .back, size: size)
-            } else if isWalking {
-                MascotWalkSpriteView(size: size, towardRight: walkingTowardRight, distance: walkingDistance, time: time)
-            } else if let facing {
-                MascotAngleView(facing: facing, size: size)
-            } else if isWorking {
-                if let nsImage = MascotResourceImages.images["MascotWriting"] ?? MascotResourceImages.images["Mascot3D"] {
-                    Image(nsImage: nsImage)
-                        .interpolation(.high)
-                        .resizable()
-                        .scaledToFit()
-                        .frame(height: size)
-                } else {
-                    MascotAngleView(facing: .front, size: size)
-                }
             } else {
-                MascotAngleView(facing: .front, size: size)
+                AppLogoView(size: size)
             }
         }
         .scaleEffect(activeHovered ? 1.05 : 1.0)
@@ -3701,6 +3310,34 @@ struct MiniAvatarView: View {
 }
 
 // MARK: - Native Draggable Mascot Window Hosting View
+
+@MainActor
+enum MascotDragState {
+    static var isDragging: Bool = false
+    static var lastDragEndTime: Date = .distantPast
+    static var onDragStarted: (() -> Void)?
+    /// Compact frame before the wheel opened and the expanded frame it became. Opening near
+    /// a screen edge pushes the window inwards; closing puts the mascot back where it was.
+    static var frameBeforeWheel: (compact: NSRect, expanded: NSRect)?
+
+    /// Keeps the visible mascot, not its transparent canvas, inside the screen under the
+    /// cursor so it can sit flush against any edge, including right under the menu bar.
+    /// `content` is the mascot's rendered bounds in top-left window coordinates.
+    static func constrainedOrigin(_ origin: NSPoint, windowSize: NSSize, content: CGRect, in area: CGRect) -> NSPoint {
+        var result = origin
+        result.x = min(max(result.x, area.minX - content.minX), area.maxX - content.maxX)
+        result.y = min(max(result.y, area.minY - windowSize.height + content.maxY), area.maxY - windowSize.height + content.minY)
+        return result
+    }
+}
+
+/// The mascot window is mostly transparent canvas above the avatar (room for captions and
+/// the feature wheel). AppKit's default constraint keeps a window's top below the menu bar,
+/// which stopped the avatar far from the top edge; MascotDragState.constrainedOrigin keeps
+/// the visible avatar on screen instead.
+final class MascotPanel: NSPanel {
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
+}
 
 final class MascotHostingView<Content: View>: NSHostingView<Content> {
     private var mouseDownLocation: NSPoint?
@@ -3724,13 +3361,44 @@ final class MascotHostingView<Content: View>: NSHostingView<Content> {
             let dx = abs(event.locationInWindow.x - start.x)
             let dy = abs(event.locationInWindow.y - start.y)
             if dx > 3 || dy > 3 {
+                MascotDragState.isDragging = true
+                MascotDragState.lastDragEndTime = Date()
+                MascotDragState.onDragStarted?()
                 NSCursor.closedHand.push()
-                window.performDrag(with: event)
+                // Track the drag manually instead of performDrag: the system drag keeps the
+                // whole transparent canvas below the menu bar, and after the wheel collapses
+                // it would measure the grab point against the old, larger frame.
+                trackDrag(of: window)
                 NSCursor.pop()
+                MascotDragState.lastDragEndTime = Date()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                    MascotDragState.isDragging = false
+                }
                 return
             }
         }
         super.mouseDragged(with: event)
+    }
+
+    /// Moves the window with the cursor until mouse-up, keeping the grab point
+    /// measured against the window's current frame.
+    private func trackDrag(of window: NSWindow) {
+        let start = NSEvent.mouseLocation
+        let grab = NSPoint(x: start.x - window.frame.minX, y: start.y - window.frame.minY)
+        let fallbackContent = CGRect(x: 55, y: 90, width: 80, height: 92)
+        while let next = window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]),
+              next.type == .leftMouseDragged {
+            let mouse = NSEvent.mouseLocation
+            var origin = NSPoint(x: mouse.x - grab.x, y: mouse.y - grab.y)
+            if let screen = NSScreen.screens.first(where: { $0.frame.contains(mouse) }) ?? window.screen {
+                origin = MascotDragState.constrainedOrigin(
+                    origin, windowSize: window.frame.size,
+                    content: MeetingModel.shared?.mascotHeadBounds ?? fallbackContent,
+                    in: screen.visibleFrame
+                )
+            }
+            window.setFrameOrigin(origin)
+        }
     }
 }
 
@@ -4162,7 +3830,7 @@ struct MascotThinkingCloudEffect: View {
                 if let sub = thought.sub {
                     Text("(\(sub))")
                         .font(.system(size: 9, weight: .medium, design: .rounded))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.glassSecondary)
                         .multilineTextAlignment(.center)
                         .lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
@@ -4338,40 +4006,6 @@ struct MascotFlowerEffects: View {
     var body: some View {
         let sway = sin(time * 2.0) * 4.0
         ZStack {
-            // Grassy base diorama (Tiểu cảnh cỏ tròn xinh dưới chân)
-            Capsule()
-                .fill(
-                    LinearGradient(
-                        colors: [
-                            Color.green.opacity(0.30),
-                            Color.green.opacity(0.12)
-                        ],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                )
-                .frame(width: 84, height: 7)
-                .overlay(
-                    Capsule()
-                        .strokeBorder(Color.green.opacity(0.25), lineWidth: 0.6)
-                )
-                .offset(y: 3)
-
-            // Tiny grass blades on the patch
-            HStack(spacing: 8) {
-                Image(systemName: "leaf.fill")
-                    .font(.system(size: 5.5))
-                    .foregroundStyle(Color.green.opacity(0.55))
-                    .rotationEffect(.degrees(-20))
-                Spacer()
-                Image(systemName: "leaf.fill")
-                    .font(.system(size: 5))
-                    .foregroundStyle(Color.green.opacity(0.50))
-                    .rotationEffect(.degrees(15))
-            }
-            .frame(width: 50)
-            .offset(y: 1.5)
-
             // Small yellow side bud on the left to balance the scene
             VStack(spacing: -2) {
                 Image(systemName: "camera.macro")
@@ -4725,10 +4359,14 @@ struct FloatingMascotView: View {
     @ObservedObject private var conversation = ConversationController.shared
     @ObservedObject var model: MeetingModel
     @State private var isHovered = false
-    @State private var showQuickMenu = false
+    private var showQuickMenu: Bool {
+        get { model.isMascotQuickMenuPresented }
+        nonmutating set { model.isMascotQuickMenuPresented = newValue }
+    }
     @State private var lastActiveDate = Date()
     @State private var spinStartTime: Date? = nil
     @State private var renderingVisible = true
+    @State private var wheelLayout = MascotWheelLayout.make(groups: MascotFeatureWheel.groups, center: .zero, screen: nil)
 
     private struct MascotMotionState {
         var bobY: CGFloat = 0
@@ -4773,45 +4411,6 @@ struct FloatingMascotView: View {
             m.shadowAlpha = 0.22
             m.legSwing = 0.0
             m.turnY = 0.0
-            return m
-        }
-        // Khi bật chế độ đi dạo Dock Bar và máy đang rảnh
-        if model.isDockWalkEnabled && !model.running && isIdle {
-            let isPaused = model.dockWalkPauseUntil != nil
-            if isPaused {
-                // Đang tạm dừng quay người chuyển hướng ở mép màn hình: giữ dáng đứng thẳng tự nhiên
-                m.bobY = 0.0
-                m.tilt = 0.0
-                m.turnY = 0.0
-                m.scaleX = model.mascotStyle == "pixel" && model.dockWalkDirection < 0 ? -1.0 : 1.0
-                m.squashX = 1.0
-                m.squashY = 1.0
-                m.expression = nil
-                m.legSwing = 0.0
-            } else {
-                if model.mascotStyle == "pixel" {
-                    let stepBounce = abs(sin(time * 5.2))
-                    m.bobY = -CGFloat(stepBounce * 3.8)
-                    m.scaleX = model.dockWalkDirection < 0 ? -1.0 : 1.0
-                    m.tilt = (model.dockWalkDirection >= 0 ? 3.5 : -3.5)
-                } else {
-                    // Dáng bước đi nhấp nhô trọng tâm tự nhiên đồng bộ với 32-frame walk cycle
-                    let strideLength: Double = 26.0
-                    let stepPhase = fmod(Double(model.dockWalkDistance / strideLength), 1.0)
-                    let bob = sin(stepPhase * .pi * 2.0)
-                    m.bobY = -CGFloat(abs(bob) * 1.8) // Nhấp nhô nhẹ 1.8pt theo từng bước chân
-                    m.tilt = bob * (model.dockWalkDirection >= 0 ? 1.4 : -1.4) // Nghiêng người tự nhiên
-                    m.scaleX = 1.0
-                    m.turnY = 0.0
-                    m.squashX = 1.0
-                    m.squashY = 1.0
-                    m.legSwing = 0.0
-                }
-                m.expression = nil
-            }
-            m.shadowRad = 3.5
-            m.shadowOffsetY = 2.0
-            m.shadowAlpha = 0.20
             return m
         }
         if isIdle {
@@ -4958,8 +4557,6 @@ struct FloatingMascotView: View {
         let activeActivity: MascotIdleActivity = {
             if model.miniTools.mascotFacingTowardPanel != nil {
                 return .auto
-            } else if model.isDockWalkEnabled {
-                return .auto
             } else if !isIdle {
                 return .auto
             } else if model.mascotIdleActivity != .auto {
@@ -4995,8 +4592,8 @@ struct FloatingMascotView: View {
             m.legSwing = 0
         }
 
-        let isBackView = !model.isDockWalkEnabled && isIdle && activeActivity == .fishing
-        let isSleeping = !model.isDockWalkEnabled && isIdle && activeActivity == .sleeping
+        let isBackView = isIdle && activeActivity == .fishing
+        let isSleeping = isIdle && activeActivity == .sleeping
 
         var isWalking = false
         var walkingTowardRight = true
@@ -5007,15 +4604,6 @@ struct FloatingMascotView: View {
             facingToUse = .frontLeft
         } else if isSpinning {
             facingToUse = MascotFacing.spin(elapsed: spinElapsed, duration: spinDuration)
-        } else if model.isDockWalkEnabled && !model.running && isIdle {
-            if let pauseUntil = model.dockWalkPauseUntil {
-                let pauseElapsed = max(0, 1.2 - pauseUntil.timeIntervalSince(now))
-                facingToUse = MascotFacing.turning(elapsed: pauseElapsed, towardRight: model.dockWalkDirection >= 0)
-            } else {
-                isWalking = true
-                walkingTowardRight = model.dockWalkDirection >= 0
-                walkingDistance = model.dockWalkDistance
-            }
         } else if isIdle && activeActivity == .strolling {
             if model.mascotStyle == "pixel" {
                 // Pixel mode handled by 2D sprite
@@ -5055,9 +4643,10 @@ struct FloatingMascotView: View {
             facingToUse = panelFacing
         }
 
-        if model.mascotStyle == "sprite",
-           (model.running && MascotActivityImages.hasAnimation(.writing)) ||
-           (isIdle && MascotActivityImages.hasAnimation(activeActivity)) {
+        // Drawn mascots animate their own bodies, like the sprite clips.
+        if MascotSpecies.drawn(model.mascotStyle) != nil || (model.mascotStyle == "sprite" &&
+           ((model.running && MascotActivityImages.hasAnimation(.writing)) ||
+            (isIdle && MascotActivityImages.hasAnimation(activeActivity)))) {
             m.tilt = 0
             m.bobY = 0
             m.squashX = 1
@@ -5084,29 +4673,34 @@ struct FloatingMascotView: View {
     private func mascotContent(rc: MascotRenderContext, time: Double) -> some View {
         let m = rc.motion
         ZStack(alignment: .bottom) {
-            // Keep one grassy base beneath every activity and facing direction.
-            MascotDefaultGround()
-                .offset(x: m.walkX)
-                .allowsHitTesting(false)
-            if model.mascotStyle == "sprite", rc.isIdle,
-               model.isDockWalkEnabled || [.pickingFlowers, .catchingButterfly, .strolling, .fishing].contains(rc.activeActivity) {
+            // Đã bỏ thảm cỏ xanh theo yêu cầu; thay bằng bóng tiếp xúc êm ái dưới chân
+            if !(rc.isIdle && (rc.activeActivity == .fishing || (rc.activeActivity == .sleeping && model.mascotStyle == "pixel"))) {
+                Ellipse()
+                    .fill(Color.black.opacity(0.12))
+                    .frame(width: 48, height: 6.5)
+                    .blur(radius: 2)
+                    .offset(x: m.walkX, y: 3)
+                    .allowsHitTesting(false)
+            }
+            if model.mascotStyle != "pixel", rc.isIdle,
+               [.pickingFlowers, .catchingButterfly, .strolling, .fishing].contains(rc.activeActivity) {
                 MascotOutdoorSky(time: time)
                     .offset(x: m.walkX)
             }
-            // Background Dioramas (Tiểu cảnh trọn vẹn bo tròn) - chỉ hiện khi không bật đi dạo Dock:
-            if !model.isDockWalkEnabled && rc.isIdle && rc.activeActivity == .fishing {
+            // Background Dioramas (Tiểu cảnh trọn vẹn bo tròn):
+            if rc.isIdle && rc.activeActivity == .fishing {
                 MascotFishingBase(time: time)
             }
 
-            if !model.isDockWalkEnabled && rc.isIdle && rc.activeActivity == .sleeping && model.mascotStyle != "sprite" {
+            if rc.isIdle && rc.activeActivity == .sleeping && model.mascotStyle == "pixel" {
                 MascotSleepingDeskBase()
             }
 
-            if !model.isDockWalkEnabled && rc.isIdle && rc.activeActivity == .strolling {
+            if rc.isIdle && rc.activeActivity == .strolling {
                 MascotStrollingEffects(time: time, walkX: m.walkX)
             }
 
-            if !model.isDockWalkEnabled && rc.isIdle && rc.activeActivity == .pickingFlowers {
+            if rc.isIdle && rc.activeActivity == .pickingFlowers {
                 MascotFlowerEffects(time: time)
             }
 
@@ -5150,26 +4744,26 @@ struct FloatingMascotView: View {
             .animation(.spring(response: 0.35, dampingFraction: 0.65), value: isHovered)
             .animation(.spring(response: 0.35, dampingFraction: 0.75), value: model.running)
 
-            // Foreground Activity Overlays - chỉ hiện khi không bật đi dạo Dock:
-            if !model.isDockWalkEnabled && rc.isIdle && rc.activeActivity == .fishing {
+            // Foreground Activity Overlays:
+            if rc.isIdle && rc.activeActivity == .fishing {
                 MascotFishingOverlay(time: time, walkX: m.walkX, bobY: m.bobY, tilt: m.tilt)
             }
 
-            if !model.isDockWalkEnabled && rc.isIdle && rc.activeActivity == .sleeping {
+            if rc.isIdle && rc.activeActivity == .sleeping {
                 MascotSleepingEffects(time: time)
                     .offset(x: m.walkX, y: m.bobY)
             }
 
-            if !model.isDockWalkEnabled && rc.isIdle && rc.activeActivity == .listeningMusic {
+            if rc.isIdle && rc.activeActivity == .listeningMusic {
                 MascotMusicEffects(time: time)
                     .offset(x: m.walkX, y: m.bobY)
             }
 
-            if !model.isDockWalkEnabled && rc.isIdle && rc.activeActivity == .catchingButterfly && !(model.mascotStyle == "sprite" && MascotActivityImages.hasAnimation(.catchingButterfly)) {
+            if rc.isIdle && rc.activeActivity == .catchingButterfly && !(model.mascotStyle == "sprite" && MascotActivityImages.hasAnimation(.catchingButterfly)) {
                 MascotButterflyEffects(time: time)
             }
 
-            if !model.isDockWalkEnabled && rc.isIdle && rc.activeActivity == .sippingTea {
+            if rc.isIdle && rc.activeActivity == .sippingTea {
                 MascotTeaEffects(time: time)
                     .offset(x: m.walkX, y: m.bobY)
             }
@@ -5180,7 +4774,8 @@ struct FloatingMascotView: View {
             }
 
             // PNG writing clips already contain the pencil and marks on the page.
-            if model.running && !(model.mascotStyle == "sprite" && MascotActivityImages.hasAnimation(.writing)) {
+            if model.running && MascotSpecies.drawn(model.mascotStyle) == nil &&
+                !(model.mascotStyle == "sprite" && MascotActivityImages.hasAnimation(.writing)) {
                 Group {
                     VStack(alignment: .leading, spacing: 2.0) {
                         Capsule()
@@ -5259,19 +4854,20 @@ struct FloatingMascotView: View {
     }
 
     private var renderInterval: TimeInterval {
-        let conserving = ProcessInfo.processInfo.isLowPowerModeEnabled ||
-            ProcessInfo.processInfo.thermalState == .serious || ProcessInfo.processInfo.thermalState == .critical
-        if conserving { return 1.0 / 4 }
+        let conserving = AppPerformancePolicy.isConserving(ecoMode: model.isEcoModeEnabled)
         if showQuickMenu ||
-            (spinStartTime.map { Date().timeIntervalSince($0) < 0.72 } ?? false) { return 1.0 / 24 }
-        if model.running || model.busy || model.isChipChipLearning || conversation.active { return 1.0 / 8 }
-        if model.isDockActuallyWalking { return 1.0 / 12 }
-        return 0 // Brief idle animation, separated by quiet resting periods.
+            (spinStartTime.map { Date().timeIntervalSince($0) < 0.72 } ?? false) {
+            return conserving ? 1.0 / 12 : 1.0 / 24
+        }
+        if model.running || model.busy || model.isChipChipLearning || conversation.active {
+            return conserving ? 1.0 / 4 : 1.0 / 8
+        }
+        return 0 // Brief idle animation, separated by quiet resting periods (0Hz in Eco/idle).
     }
     var body: some View {
         ZStack {
             if showQuickMenu {
-                MascotFeatureWheel(model: model, isPresented: $showQuickMenu)
+                MascotFeatureWheel(model: model, isPresented: $model.isMascotQuickMenuPresented, layout: wheelLayout)
                     .zIndex(1)
             }
             // Keep the same live mascot, pose, scenery and status when opening the orbit.
@@ -5279,14 +4875,17 @@ struct FloatingMascotView: View {
                 .offset(y: showQuickMenu ? -45 : 0)
                 .zIndex(2)
         }
-        .frame(width: showQuickMenu ? 360 : 190, height: showQuickMenu ? 360 : 186)
+        .frame(width: showQuickMenu ? wheelLayout.canvasSize : 190, height: showQuickMenu ? wheelLayout.canvasSize : 186)
         .coordinateSpace(name: "mascotCanvas")
         .onPreferenceChange(MascotHeadBoundsKey.self) { bounds in model.updateMascotHeadBounds(bounds) }
         .background(MascotOutsideClickMonitor(expanded: showQuickMenu) {
             showQuickMenu = false
         }.allowsHitTesting(false))
-        .onDisappear { model.isMascotHovered = false }
-        .onChange(of: showQuickMenu) { _, expanded in
+        .onDisappear {
+            model.isMascotHovered = false
+            MascotDragState.onDragStarted = nil
+        }
+        .onChange(of: model.isMascotQuickMenuPresented) { _, expanded in
             resizeLauncher(expanded: expanded)
             model.isMascotHovered = expanded || isHovered
             if expanded {
@@ -5300,16 +4899,30 @@ struct FloatingMascotView: View {
     private func resizeLauncher(expanded: Bool) {
         guard let window = model.mascotWindow else { return }
         let old = window.frame
-        // The compact avatar sits near the bottom of its effects canvas.
+        // A drag may already have collapsed the window; resizing twice would shift it.
+        guard (old.width > 200) != expanded else { return }
+        // The compact avatar sits near the bottom of its effects canvas; the open wheel is
+        // centred on the mascot.
         let center = NSPoint(x: old.midX, y: expanded ? old.minY + 48 : old.midY)
-        let size: CGFloat = expanded ? 360 : 190
-        var frame = NSRect(x: center.x - size / 2,
-                           y: expanded ? center.y - 180 : center.y - 48,
-                           width: size, height: expanded ? 360 : 186)
-        if let screen = window.screen ?? NSScreen.main {
-            let area = screen.visibleFrame.insetBy(dx: 8, dy: 8)
-            frame.origin.x = max(area.minX, min(frame.minX, area.maxX - frame.width))
-            frame.origin.y = max(area.minY, min(frame.minY, area.maxY - frame.height))
+        var frame: NSRect
+        if expanded {
+            // Near an edge the chips fan out into the screen, so the mascot stays put.
+            let screen = window.screen ?? NSScreen.main
+            let layout = MascotWheelLayout.make(groups: MascotFeatureWheel.groups, center: center, screen: screen?.visibleFrame)
+            wheelLayout = layout
+            let size = layout.canvasSize
+            frame = NSRect(x: center.x - size / 2, y: center.y - size / 2, width: size, height: size)
+            if layout.needsClamp, let screen {
+                let area = screen.visibleFrame.insetBy(dx: 8, dy: 8)
+                frame.origin.x = max(area.minX, min(frame.minX, area.maxX - frame.width))
+                frame.origin.y = max(area.minY, min(frame.minY, area.maxY - frame.height))
+            }
+            MascotDragState.frameBeforeWheel = (old, frame)
+        } else {
+            frame = NSRect(x: center.x - 95, y: center.y - 48, width: 190, height: 186)
+            // Closing without moving returns the mascot exactly to where it was.
+            if let saved = MascotDragState.frameBeforeWheel, saved.expanded == old { frame = saved.compact }
+            MascotDragState.frameBeforeWheel = nil
         }
         // Resize once without forcing a synchronous display during the tap event.
         window.setFrame(frame, display: false)
@@ -5370,10 +4983,19 @@ struct FloatingMascotView: View {
         .frame(width: 186, height: 182, alignment: .bottom)
         .padding(.bottom, 4)
         .contentShape(MascotCompanionHitShape(expanded: showQuickMenu))
-        .onChange(of: showQuickMenu) { _, presented in
+        .onChange(of: model.isMascotQuickMenuPresented) { _, presented in
             model.isMascotHovered = presented || isHovered
         }
-        .onAppear { renderingVisible = model.mascotWindow?.occlusionState.contains(.visible) ?? true }
+        .onAppear {
+            renderingVisible = model.mascotWindow?.occlusionState.contains(.visible) ?? true
+            MascotDragState.onDragStarted = {
+                guard model.isMascotQuickMenuPresented else { return }
+                model.isMascotQuickMenuPresented = false
+                // Shrink before performDrag records the cursor offset, otherwise the
+                // mascot slides away from the cursor by the size difference.
+                resizeLauncher(expanded: false)
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification)) { notification in
             guard let window = notification.object as? NSWindow, window === model.mascotWindow else { return }
             renderingVisible = window.occlusionState.contains(.visible)
@@ -5385,13 +5007,17 @@ struct FloatingMascotView: View {
             renderingVisible = model.mascotWindow?.occlusionState.contains(.visible) ?? true
         }
         .onTapGesture {
+            guard !MascotDragState.isDragging,
+                  Date().timeIntervalSince(MascotDragState.lastDragEndTime) > 0.4 else {
+                return
+            }
             lastActiveDate = Date()
-            showQuickMenu.toggle()
+            model.isMascotQuickMenuPresented.toggle()
         }
         .contextMenu {
             MascotContextMenuView(model: model)
         }
-        .help("\(MascotIdentity.name): \(model.isDockWalkEnabled ? "Đang đi dạo thư giãn dọc Dock Bar" : (conversation.active ? "Đang trò chuyện AI với bạn" : (model.running ? "Đang ghi chép cuộc họp" : "Sẵn sàng hỗ trợ bạn")))")
+        .help("\(MascotIdentity.name): \(conversation.active ? "Đang trò chuyện AI với bạn" : (model.running ? "Đang ghi chép cuộc họp" : "Sẵn sàng hỗ trợ bạn"))")
     }
 }
 
@@ -5423,8 +5049,7 @@ struct MascotContextMenuView: View {
             }
 
             Button {
-                model.showMainWindow()
-                model.selectedDashboardTab = 5
+                PanelRouter.open(.tool(.conversation, expanded: true), from: .mascot)
             } label: {
                 Label("Mở cuộc trò chuyện", systemImage: "bubble.left.and.bubble.right.fill")
             }
@@ -5447,12 +5072,10 @@ struct MascotContextMenuView: View {
         }
 
         Button {
-            model.isDockWalkEnabled.toggle()
+            SnowfallOverlay.shared.isEnabled.toggle()
         } label: {
-            Label(
-                model.isDockWalkEnabled ? "Đi dạo dọc Dock Bar: Đang BẬT" : "Đi dạo dọc Dock Bar: Đang TẮT",
-                systemImage: model.isDockWalkEnabled ? "checkmark.circle.fill" : "figure.walk"
-            )
+            Label(SnowfallOverlay.shared.isEnabled ? "Tuyết rơi: Đang BẬT" : "Tuyết rơi: Đang TẮT",
+                  systemImage: SnowfallOverlay.shared.isEnabled ? "checkmark.circle.fill" : "snowflake")
         }
 
         Divider()
@@ -5473,9 +5096,9 @@ struct MascotContextMenuView: View {
         }
 
         Button {
-            model.showMainWindow()
+            PanelRouter.open(.meeting)
         } label: {
-            Label("Mở Trans Tools", systemImage: "macwindow")
+            Label("Mở bảng Cuộc họp", systemImage: "rectangle.topthird.inset.filled")
         }
 
         Menu {
@@ -5492,9 +5115,8 @@ struct MascotContextMenuView: View {
                 Task { await GlobalHotkeyManager.shared.triggerGrammarFixAndPolish() }
             }
             Button("Sổ từ vựng & Flashcards") {
-                model.showMainWindow()
-                model.selectedDashboardTab = 1
                 model.selectedNotebookTab = 1
+                PanelRouter.open(.tool(.notebook, expanded: true), from: .mascot)
             }
             Divider()
             Button("Đưa \(MascotIdentity.name) về góc thuận tiện") {
@@ -5505,8 +5127,8 @@ struct MascotContextMenuView: View {
         }
 
         Button {
-            model.showMainWindow()
             model.showAboutSheet = true
+            PanelRouter.open(.settings())
         } label: {
             Label("Giới thiệu Trans Tools", systemImage: "info.circle")
         }
@@ -5565,9 +5187,6 @@ struct MascotQuickActionsPopover: View {
         if model.running {
             return "\(MascotIdentity.name) đang chăm chú nghe & ghi chép bản dịch cuộc họp nè! 📝"
         }
-        if model.isDockWalkEnabled {
-            return "\(MascotIdentity.name) đang đi dạo thảnh thơi dọc thanh Dock Bar nè! 🚶‍♂️"
-        }
         switch model.mascotIdleActivity {
         case .writing: return "\(MascotIdentity.name) đang ghi lại ý tưởng vào sổ 📓"
         case .thinking: return "Để \(MascotIdentity.name) suy nghĩ một chút nhé 💭"
@@ -5594,16 +5213,8 @@ struct MascotQuickActionsPopover: View {
         let trimmed = quickViText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         isTranslatingQuick = true
-
-        var providerToUse = model.provider
-        var keyToUse = model.key.trimmingCharacters(in: .whitespacesAndNewlines)
-        var modelNameToUse = model.modelName
-
-        if keyToUse.isEmpty && !model.coPilotKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && model.coPilotProvider != .apple && model.coPilotProvider != .free {
-            providerToUse = model.coPilotProvider
-            keyToUse = model.coPilotKey.trimmingCharacters(in: .whitespacesAndNewlines)
-            modelNameToUse = model.coPilotModel
-        }
+        let domain = model.domainSpecialty
+        let glossary = model.meetingGlossary
 
         Task {
             do {
@@ -5611,10 +5222,8 @@ struct MascotQuickActionsPopover: View {
                     trimmed,
                     from: .vietnamese,
                     to: .english,
-                    domain: model.domainSpecialty,
-                    provider: providerToUse,
-                    model: modelNameToUse,
-                    key: keyToUse
+                    domain: domain,
+                    glossary: glossary
                 )
                 await MainActor.run {
                     self.quickEnResult = res.primary
@@ -5668,7 +5277,7 @@ struct MascotQuickActionsPopover: View {
                             .padding(.horizontal, 5)
                             .padding(.vertical, 1.5)
                             .background(Color.primary.opacity(0.06))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.glassSecondary)
                             .clipShape(Capsule())
                     }
 
@@ -5682,7 +5291,7 @@ struct MascotQuickActionsPopover: View {
                                 : (model.running ? "Đang ghi chú cuộc họp" : "Sẵn sàng • Nghỉ ngơi")
                         )
                         .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(conversation.active || model.running ? TransToolsTheme.accent : Color.secondary)
+                        .foregroundStyle(conversation.active || model.running ? TransToolsTheme.accent : Color.glassSecondary)
                         .lineLimit(1)
                         .truncationMode(.tail)
                     }
@@ -5698,7 +5307,7 @@ struct MascotQuickActionsPopover: View {
                         .font(.system(size: 10, weight: .bold))
                         .padding(6)
                         .background(Color(nsColor: .controlBackgroundColor))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.glassSecondary)
                         .clipShape(Circle())
                         .overlay(Circle().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.8))
                 }
@@ -5779,7 +5388,7 @@ struct MascotQuickActionsPopover: View {
                     } else {
                         Text(conversation.status)
                             .font(.system(size: 10.5))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.glassSecondary)
                             .lineLimit(1)
                     }
 
@@ -5802,8 +5411,7 @@ struct MascotQuickActionsPopover: View {
 
                         Button {
                             isPresented = false
-                            model.showMainWindow()
-                            model.selectedDashboardTab = 5
+                            PanelRouter.open(.tool(.conversation, expanded: true), from: .mascot)
                         } label: {
                             HStack(spacing: 4) {
                                 Image(systemName: "arrow.up.forward.app")
@@ -5836,7 +5444,7 @@ struct MascotQuickActionsPopover: View {
                         .font(.system(size: 10))
                     Text("Hoạt cảnh:")
                         .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.glassSecondary)
                 }
 
                 Menu {
@@ -5854,7 +5462,7 @@ struct MascotQuickActionsPopover: View {
                         Text(model.mascotIdleActivity.shortTitle)
                             .font(.system(size: 10.5, weight: .bold))
                             .lineLimit(1)
-                        Image(systemName: "chevron.up.chevron.down")
+                        Image(systemName: "chevron.down")
                             .font(.system(size: 8))
                     }
                     .padding(.horizontal, 7)
@@ -5867,28 +5475,6 @@ struct MascotQuickActionsPopover: View {
 
                 Spacer()
 
-                // Nút bật/tắt Đi dạo dọc Dock Bar
-                Button {
-                    model.isDockWalkEnabled.toggle()
-                    if model.isDockWalkEnabled {
-                        isPresented = false
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: model.isDockWalkEnabled ? "figure.walk.circle.fill" : "figure.walk")
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(model.isDockWalkEnabled ? TransToolsTheme.accent : Color.secondary)
-                        Text(model.isDockWalkEnabled ? "Đi dạo: Bật" : "Đi dạo")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(model.isDockWalkEnabled ? TransToolsTheme.accent : Color.secondary)
-                    }
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(model.isDockWalkEnabled ? TransToolsTheme.accent.opacity(0.14) : Color.secondary.opacity(0.10))
-                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                }
-                .buttonStyle(.plain)
-                .help("\(MascotIdentity.name) tự động đi dạo qua lại dọc theo thanh Dock Bar khi máy rảnh rỗi")
             }
             .padding(.horizontal, 2)
 
@@ -6042,7 +5628,7 @@ struct MascotQuickActionsPopover: View {
                                 } label: {
                                     Image(systemName: isSpeakingQuick ? "speaker.wave.3.fill" : "speaker.wave.2")
                                         .font(.system(size: 10, weight: .bold))
-                                        .foregroundStyle(isSpeakingQuick ? TransToolsTheme.accent : Color.secondary)
+                                        .foregroundStyle(isSpeakingQuick ? TransToolsTheme.accent : Color.glassSecondary)
                                         .padding(.horizontal, 6)
                                         .padding(.vertical, 4)
                                         .background(Color.secondary.opacity(0.12))
@@ -6093,13 +5679,13 @@ struct MascotQuickActionsPopover: View {
                                                 Text(alt.text)
                                                     .font(.system(size: 10))
                                                     .lineLimit(1)
-                                                    .foregroundStyle(.secondary)
+                                                    .foregroundStyle(.glassSecondary)
 
                                                 Spacer()
 
                                                 Image(systemName: copiedAltID == alt.id ? "checkmark" : "doc.on.doc")
                                                     .font(.system(size: 9))
-                                                    .foregroundStyle(copiedAltID == alt.id ? TransToolsTheme.accent : .secondary)
+                                                    .foregroundStyle(copiedAltID == alt.id ? TransToolsTheme.accent : .glassSecondary)
                                             }
                                         }
                                         .buttonStyle(.plain)
@@ -6114,7 +5700,7 @@ struct MascotQuickActionsPopover: View {
                                         } label: {
                                             Image(systemName: isSpeakingAlt ? "speaker.wave.3.fill" : "speaker.wave.2")
                                                 .font(.system(size: 9))
-                                                .foregroundStyle(isSpeakingAlt ? TransToolsTheme.accent : .secondary)
+                                                .foregroundStyle(isSpeakingAlt ? TransToolsTheme.accent : .glassSecondary)
                                         }
                                         .buttonStyle(.plain)
                                         .help("Nghe phát âm")
@@ -6248,10 +5834,10 @@ struct MascotQuickActionsPopover: View {
             }
             .buttonStyle(.plain)
 
-            // 3. Open Main Window
+            // 3. Open the Meeting panel
             Button {
                 isPresented = false
-                model.showMainWindow()
+                PanelRouter.open(.meeting)
             } label: {
                 HStack(spacing: 9) {
                     ZStack {
@@ -6264,7 +5850,7 @@ struct MascotQuickActionsPopover: View {
                             .foregroundStyle(.white)
                     }
 
-                    Text("Mở bảng điều khiển chính")
+                    Text("Mở bảng Cuộc họp")
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(.primary)
 
@@ -6302,9 +5888,8 @@ struct MascotQuickActionsPopover: View {
                 }
                 Button {
                     isPresented = false
-                    model.showMainWindow()
-                    model.selectedDashboardTab = 1
                     model.selectedNotebookTab = 1
+                    PanelRouter.open(.tool(.notebook, expanded: true), from: .mascot)
                 } label: {
                     Label("Sổ từ vựng & Flashcards", systemImage: "character.book.closed.fill")
                 }
@@ -6337,7 +5922,7 @@ struct MascotQuickActionsPopover: View {
                         Text("Tạm biệt \(MascotIdentity.name)")
                     }
                     .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.glassSecondary)
                 }
                 .buttonStyle(.plain)
 
@@ -6345,7 +5930,7 @@ struct MascotQuickActionsPopover: View {
 
                 Text("Trans Tools")
                     .font(.system(size: 10, weight: .bold, design: .rounded))
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.glassTertiary)
             }
             .padding(.horizontal, 4)
             .padding(.top, 1)
@@ -6393,7 +5978,7 @@ struct MascotSuggestedReplyRow: View {
                             .lineLimit(1)
                         Text(reply.vietnamese)
                             .font(.system(size: 9.5))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.glassSecondary)
                             .lineLimit(1)
                     }
 
@@ -6401,7 +5986,7 @@ struct MascotSuggestedReplyRow: View {
 
                     Image(systemName: copiedReplyID == reply.id ? "checkmark.circle.fill" : "doc.on.doc")
                         .font(.system(size: 10))
-                        .foregroundStyle(copiedReplyID == reply.id ? Color.green : .secondary)
+                        .foregroundStyle(copiedReplyID == reply.id ? Color.green : .glassSecondary)
                 }
             }
             .buttonStyle(.plain)
@@ -6416,7 +6001,7 @@ struct MascotSuggestedReplyRow: View {
             } label: {
                 Image(systemName: isSpeakingRep ? "speaker.wave.3.fill" : "speaker.wave.2")
                     .font(.system(size: 9.5))
-                    .foregroundStyle(isSpeakingRep ? TransToolsTheme.navy : .secondary)
+                    .foregroundStyle(isSpeakingRep ? TransToolsTheme.navy : .glassSecondary)
                     .padding(4)
             }
             .buttonStyle(.plain)
@@ -6432,623 +6017,162 @@ struct MascotSuggestedReplyRow: View {
     }
 }
 
-// MARK: - Main Application Navigation & View
-
-struct MainDashboardView: View {
-    @ObservedObject private var ocr = ScreenOCRService.shared
-    @ObservedObject var model: MeetingModel
-    @ObservedObject private var updater = AppUpdater.shared
-
-    private var headerTabs: some View {
-        HStack(spacing: 3) {
-            NavTabButton(
-                title: "Cuộc họp",
-                icon: "waveform",
-                badge: model.running ? "LIVE" : nil,
-                badgeColor: .green,
-                isSelected: model.selectedDashboardTab == 0
-            ) {
-                withAnimation(.easeInOut(duration: 0.2)) { model.selectedDashboardTab = 0 }
-            }
-
-            NavTabButton(
-                title: "Sổ tay",
-                icon: "book.closed.fill",
-                badge: model.sessions.isEmpty ? nil : "\(model.sessions.count)",
-                badgeColor: .purple,
-                isSelected: model.selectedDashboardTab == 1
-            ) {
-                withAnimation(.easeInOut(duration: 0.2)) { model.selectedDashboardTab = 1 }
-            }
-
-            NavTabButton(
-                title: "Dịch nhanh",
-                icon: "character.bubble.fill",
-                badge: nil,
-                badgeColor: .blue,
-                isSelected: model.selectedDashboardTab == 2
-            ) {
-                withAnimation(.easeInOut(duration: 0.2)) { model.selectedDashboardTab = 2 }
-            }
-
-            NavTabButton(title: "Đọc văn bản", icon: "speaker.wave.2", badge: nil, badgeColor: TransToolsTheme.accent, isSelected: model.selectedDashboardTab == 6) {
-                withAnimation(.easeInOut(duration: 0.2)) { model.selectedDashboardTab = 6 }
-            }
-
-            NavTabButton(
-                title: "Học ngôn ngữ",
-                icon: "graduationcap.fill",
-                badge: LanguageLearningManager.shared.dueTodayCount > 0 ? "\(LanguageLearningManager.shared.dueTodayCount)" : nil,
-                badgeColor: .orange,
-                isSelected: model.selectedDashboardTab == 3
-            ) {
-                withAnimation(.easeInOut(duration: 0.2)) { model.selectedDashboardTab = 3 }
-            }
-
-            NavTabButton(
-                title: "Trò chuyện",
-                icon: "bubble.left.and.bubble.right.fill",
-                badge: nil,
-                badgeColor: .gray,
-                isSelected: model.selectedDashboardTab == 5
-            ) {
-                withAnimation(.easeInOut(duration: 0.2)) { model.selectedDashboardTab = 5 }
-            }
-
-            NavTabButton(
-                title: "Cài đặt",
-                icon: "gearshape.fill",
-                badge: nil,
-                badgeColor: .gray,
-                isSelected: model.selectedDashboardTab == 4,
-                iconOnly: true
-            ) {
-                withAnimation(.easeInOut(duration: 0.2)) { model.selectedDashboardTab = 4 }
-            }
-        }
-        .fixedSize(horizontal: true, vertical: false)
-        .padding(4)
-        .background(Color.white.opacity(0.76))
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(TransToolsTheme.accent.opacity(0.20), lineWidth: 1)
-        )
-    }
-
-    private var headerActions: some View {
-        HStack(spacing: 6) {
-            DashboardAppearanceMenu()
-            Button {
-                model.toggleFloatingMascot()
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: model.isFloatingMascotVisible ? "sparkles.tv.fill" : "sparkles.tv")
-                    Text("\(MascotIdentity.name)")
-                        .lineLimit(1)
-                }
-                .font(.system(size: 12, weight: .semibold))
-                .padding(.horizontal, 12)
-                .frame(height: 36)
-                .background(model.isFloatingMascotVisible ? TransToolsTheme.accent.opacity(0.17) : Color.white.opacity(0.76))
-                .foregroundStyle(TransToolsTheme.accent)
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(TransToolsTheme.accent.opacity(0.24), lineWidth: 1))
-            }
-            .buttonStyle(.plain)
-            .fixedSize(horizontal: true, vertical: false)
-            .help("Bật/Tắt trợ lý \(MascotIdentity.name) nổi trên màn hình")
-
-            Button { model.toggleOverlay() } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: model.isOverlayVisible ? "pip.exit" : "pip.enter")
-                    Text("Phụ đề")
-                        .lineLimit(1)
-                }
-                .font(.system(size: 12, weight: .semibold))
-                .padding(.horizontal, 12)
-                .frame(height: 36)
-                .background(model.isOverlayVisible ? TransToolsTheme.accent.opacity(0.17) : Color.white.opacity(0.76))
-                .foregroundStyle(TransToolsTheme.accent)
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(TransToolsTheme.accent.opacity(0.24), lineWidth: 1))
-            }
-            .buttonStyle(.plain)
-            .fixedSize(horizontal: true, vertical: false)
-            .help("Mở/ẩn thanh phụ đề gọn trên mascot")
-            .contextMenu {
-                Button("Mở phụ đề đầy đủ") { model.showOverlay() }
-                Button("Phụ đề đầy đủ phía trên") { model.positionOverlay(atTop: true) }
-                Button("Phụ đề đầy đủ phía dưới") { model.positionOverlay(atTop: false) }
-            }
-
-
-        }
-        .fixedSize(horizontal: true, vertical: false)
-    }
-
-    var body: some View {
-        VStack(spacing: 0) {
-            // Modern Clean Toolbar: Leading Navigation Tabs & Trailing Actions
-            HStack(spacing: 12) {
-                // Leading Navigation Tabs
-                ScrollView(.horizontal, showsIndicators: false) { headerTabs }
-
-
-                Spacer(minLength: 16)
-
-                // Trailing Action Controls
-                headerActions
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.horizontal, 18)
-            .padding(.vertical, 8)
-            .background(Color.white.opacity(0.20))
-            .overlay(Rectangle().fill(TransToolsTheme.accent.opacity(0.10)).frame(height: 1), alignment: .bottom)
-
-            // Body Content based on Tab (Dùng ZStack để bảo tồn nguyên trạng thái của từng tab khi chuyển qua lại)
-            ZStack {
-                MeetingView(model: model)
-                    .opacity(model.selectedDashboardTab == 0 ? 1 : 0)
-                    .allowsHitTesting(model.selectedDashboardTab == 0)
-
-                MeetingNotebookView(model: model)
-                    .opacity(model.selectedDashboardTab == 1 ? 1 : 0)
-                    .allowsHitTesting(model.selectedDashboardTab == 1)
-
-                QuickTranslateView(model: model)
-                    .opacity(model.selectedDashboardTab == 2 ? 1 : 0)
-                    .allowsHitTesting(model.selectedDashboardTab == 2)
-
-                VStack(alignment: .leading, spacing: 16) {
-                    Text("Đọc văn bản").font(.title2.bold())
-                    Text("Nghe văn bản hoặc chọn truyện từ thư viện").font(.callout).foregroundStyle(.secondary)
-                    SharedTextReaderView(model: model)
-                }
-                .padding(24)
-                .opacity(model.selectedDashboardTab == 6 ? 1 : 0)
-                .allowsHitTesting(model.selectedDashboardTab == 6)
-
-                LanguageLearningDashboardView(model: model)
-                    .opacity(model.selectedDashboardTab == 3 ? 1 : 0)
-                    .allowsHitTesting(model.selectedDashboardTab == 3)
-
-                AIConversationView(model: model, manager: LanguageLearningManager.shared)
-                    .opacity(model.selectedDashboardTab == 5 ? 1 : 0)
-                    .allowsHitTesting(model.selectedDashboardTab == 5)
-
-                SettingsDashboardView(model: model)
-                    .opacity(model.selectedDashboardTab == 4 ? 1 : 0)
-                    .allowsHitTesting(model.selectedDashboardTab == 4)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-        .alert("Thông báo dữ liệu", isPresented: Binding(get: { model.storageError != nil }, set: { if !$0 { model.storageError = nil } })) {
-            Button("Đóng", role: .cancel) { model.storageError = nil }
-        } message: { Text(model.storageError ?? "") }
-        .sheet(isPresented: $ocr.showReview) {
-            ScreenOCRReviewView()
-        }
-        .sheet(isPresented: $model.showAboutSheet) {
-            AboutAppPopoverView(isPresented: $model.showAboutSheet)
-        }
-        .frame(minWidth: min(1080, (NSScreen.main?.visibleFrame.width ?? 1160) - 32), minHeight: 600)
-        .background {
-            DashboardBackground()
-        }
-        .tint(TransToolsTheme.accent)
-        .sheet(isPresented: $updater.showUpdateSheet) {
-            UpdateSheetView(isPresented: $updater.showUpdateSheet)
-        }
-        .onReceive(NotificationCenter.default.publisher(for: AITransport.modelResolved)) { notification in
-            model.acceptResolvedModel(notification)
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            Task {
-                await model.refresh()
-            }
-        }
-        .enableAppleTranslationSession(source: model.sourceLanguage, target: model.targetLanguage)
-        .task(id: "\(model.provider.rawValue):\(model.sourceLanguage.rawValue):\(model.targetLanguage.rawValue)") {
-            #if canImport(Translation)
-            if model.provider == .apple, #available(macOS 15.0, *) {
-                await AppleNativeTranslator.prepareInstalled(from: model.sourceLanguage, to: model.targetLanguage)
-            }
-            #endif
-        }
-    }
-}
-
-// MARK: - Navigation Tab Button
-
-struct NavTabButton: View {
-    let title: String
-    let icon: String
-    let badge: String?
-    let badgeColor: Color
-    let isSelected: Bool
-    var iconOnly: Bool = false
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 7) {
-                Image(systemName: icon)
-                    .font(.system(size: 13, weight: .medium))
-
-                if !iconOnly {
-                    Text(title)
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                }
-
-                if let badge {
-                    HStack(spacing: 3) {
-                        if badge == "LIVE" {
-                            Circle()
-                                .fill(badgeColor)
-                                .frame(width: 5, height: 5)
-                        }
-                        Text(badge)
-                            .font(.system(size: 9, weight: .bold))
-                            .lineLimit(1)
-                    }
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(badgeColor.opacity(0.18))
-                    .foregroundStyle(badgeColor)
-                    .clipShape(Capsule())
-                }
-            }
-            .lineLimit(1)
-            .fixedSize(horizontal: true, vertical: false)
-            .padding(.horizontal, 11)
-            .padding(.vertical, 8)
-            .background(isSelected ? TransToolsTheme.accent.opacity(0.15) : Color.clear)
-            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(isSelected ? TransToolsTheme.accent.opacity(0.24) : Color.clear, lineWidth: 1))
-            .foregroundStyle(isSelected ? TransToolsTheme.accent : Color.secondary)
-            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-        }
-        .buttonStyle(.plain)
-        .help(title)
-        .accessibilityLabel(title)
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
-    }
-}
-
-// MARK: - Audio Source Selector Menu
+// MARK: - Meeting panel menus (source, languages, display, headphone reading)
 
 struct AudioSourceSelectorMenu: View {
     @ObservedObject var model: MeetingModel
 
     var body: some View {
         Menu {
-            Section("Nguồn toàn hệ thống") {
-                Button {
-                    model.source = "system"
-                } label: {
-                    Label("Âm thanh hệ thống (Toàn bộ app)", systemImage: model.source == "system" ? "checkmark" : "speaker.wave.3.fill")
-                }
-            }
-
-            Section("Thử nghiệm") {
-                Button {
-                    model.source = "microphone"
-                } label: {
-                    Label("Microphone (Kiểm tra giọng nói)", systemImage: model.source == "microphone" ? "checkmark" : "mic.fill")
-                }
-            }
-
-            if !model.applications.isEmpty {
-                Section("Ứng dụng cụ thể") {
+            Picker("Nguồn âm thanh", selection: $model.source) {
+                Label("Âm thanh hệ thống", systemImage: "speaker.wave.3").tag("system")
+                Label("Micro (thử giọng nói)", systemImage: "mic").tag(MeetingStreamConfig.microphoneSource)
+                if !model.applications.isEmpty {
+                    Divider()
                     ForEach(model.applications, id: \.bundleIdentifier) { app in
-                        Button {
-                            model.source = app.bundleIdentifier
-                        } label: {
-                            Label(app.applicationName, systemImage: model.source == app.bundleIdentifier ? "checkmark" : "app.fill")
-                        }
+                        Text(app.applicationName).tag(app.bundleIdentifier)
                     }
                 }
             }
+            .pickerStyle(.inline)
 
             Divider()
-
-            Button {
-                Task { await model.refresh() }
-            } label: {
-                Label("Tải lại danh sách ứng dụng", systemImage: "arrow.clockwise")
+            Toggle("Dịch cả giọng tôi qua micro (\(model.targetLanguage.displayName) → \(model.sourceLanguage.displayName))",
+                   isOn: $model.meStreamEnabled)
+                .disabled(model.source == MeetingStreamConfig.microphoneSource)
+            Divider()
+            Button("Tải lại danh sách ứng dụng") {
+                Task { await model.refresh(userInitiated: true) }
             }
         } label: {
-            HStack(spacing: 7) {
-                // Icon badge box
-                ZStack {
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(sourceColor.opacity(0.16))
-                        .frame(width: 22, height: 22)
-
-                    Image(systemName: sourceIcon)
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(sourceColor)
-                }
-
-                // Clean single line title with tail truncation
-                Text(sourceTitle)
-                    .font(.system(size: 12, weight: .semibold, design: .rounded))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-
-                Spacer(minLength: 4)
-
-                // Dropdown chevron
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 8, weight: .semibold))
-                    .foregroundStyle(.secondary)
-            }
-            .lineLimit(1)
-            .padding(.horizontal, 10)
-            .frame(minWidth: 150, maxWidth: 210)
-            .frame(height: 36)
-            .background(Color(nsColor: .controlBackgroundColor))
-            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
-            )
+            PanelChipLabel(title: sourceTitle, symbol: sourceIcon)
         }
-        .buttonStyle(.plain)
         .disabled(model.running || model.busy)
-        .help("Chọn nguồn âm thanh cần nhận diện và dịch")
+        .help("Nguồn âm thanh cần nhận diện và dịch")
     }
 
     private var sourceTitle: String {
+        let base = baseSourceTitle
+        guard model.meStreamEnabled, model.source != MeetingStreamConfig.microphoneSource, !model.source.isEmpty else { return base }
+        return base + " + Tôi"
+    }
+
+    private var baseSourceTitle: String {
         switch model.source {
         case "system": return "Âm thanh hệ thống"
-        case "microphone": return "Microphone máy"
-        case "": return "Chọn nguồn âm thanh"
+        case MeetingStreamConfig.microphoneSource: return "Micro"
+        case "": return "Chọn nguồn"
         default:
             return model.applications.first(where: { $0.bundleIdentifier == model.source })?.applicationName ?? model.source
         }
     }
 
-    private var sourceSubtitle: String {
-        switch model.source {
-        case "system": return "Toàn bộ ứng dụng (Teams, Trình duyệt, Nhạc...)"
-        case "microphone": return "Thử nghiệm nhận diện giọng nói"
-        case "": return "Bấm để chọn nguồn âm thanh cần thu"
-        default:
-            return "Chỉ thu âm thanh từ ứng dụng này"
-        }
-    }
-
     private var sourceIcon: String {
         switch model.source {
-        case "system": return "speaker.wave.3.fill"
-        case "microphone": return "mic.fill"
+        case "system": return "speaker.wave.3"
+        case MeetingStreamConfig.microphoneSource: return "mic"
         case "": return "waveform.badge.plus"
-        default: return "app.fill"
-        }
-    }
-
-    private var sourceColor: Color {
-        switch model.source {
-        case "system": return .blue
-        case "microphone": return .green
-        case "": return .secondary
-        default: return .purple
+        default: return "app"
         }
     }
 }
 
-// MARK: - Language Pair Selector & Quick Swap Menu
+/// Icon and title of a meeting panel dropdown. Every layer of the symbol takes the text colour:
+/// otherwise the extra layers of multi-layer symbols (speaker waves, the bubble) pick up the
+/// panel's faint secondary styles.
+struct PanelChipLabel: View {
+    let title: String
+    let symbol: String
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Image(systemName: symbol)
+                .symbolRenderingMode(.palette)
+                .foregroundStyle(Color.primary, Color.primary, Color.primary)
+            Text(title)
+        }
+    }
+}
+
+// MARK: - Language pair
 
 struct LanguagePairSelectorMenu: View {
     @ObservedObject var model: MeetingModel
 
     var body: some View {
-        HStack(spacing: 4) {
-            // Source Language Menu
-            Menu {
-                Section("Ngôn ngữ nguồn (Giọng nói/Micro)") {
-                    ForEach(AppLanguage.allCases) { lang in
-                        Button {
-                            guard model.sourceLanguage != lang else { return }
-                            model.sourceLanguage = lang
-                            if model.running {
-                                Task { await model.restartSpeechRecognition() }
-                            }
-                        } label: {
-                            HStack {
-                                Text("\(lang.flag) \(lang.displayName)")
-                                if model.sourceLanguage == lang {
-                                    Spacer()
-                                    Image(systemName: "checkmark")
-                                }
-                            }
-                        }
-                    }
-                }
-            } label: {
-                HStack(spacing: 5) {
-                    Text(model.sourceLanguage.flag)
-                        .font(.system(size: 13))
-                    Text(model.sourceLanguage.shortName)
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 8, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                }
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
-                .padding(.horizontal, 8)
-                .frame(height: 36)
-                .background(Color(nsColor: .controlBackgroundColor))
-                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
-                )
+        Menu {
+            Button("Đổi chiều") {
+                model.swapLanguages()
+                restartIfRunning()
             }
-            .buttonStyle(.plain)
-            .fixedSize(horizontal: true, vertical: false)
-            .help("Chọn ngôn ngữ nguồn (nghe & nhận diện giọng nói)")
-
-            // Quick Swap & Target Language Menu (Hidden when in Original Only mode)
+            .disabled(model.subtitleMode == .originalOnly)
+            Divider()
+            Picker("Ngôn ngữ nói", selection: Binding(
+                get: { model.sourceLanguage },
+                set: { lang in
+                    guard model.sourceLanguage != lang else { return }
+                    model.sourceLanguage = lang
+                    restartIfRunning()
+                })) {
+                ForEach(AppLanguage.allCases) { Text("\($0.flag) \($0.displayName)").tag($0) }
+            }
             if model.subtitleMode != .originalOnly {
-                // Quick Swap Button (⇄)
-                Button {
-                    withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) {
-                        model.swapLanguages()
-                    }
-                    if model.running {
-                        Task { await model.restartSpeechRecognition() }
-                    }
-                } label: {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            .fill(TransToolsTheme.accent.opacity(0.12))
-                            .frame(width: 32, height: 36)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                    .strokeBorder(TransToolsTheme.accent.opacity(0.25), lineWidth: 1)
-                            )
-
-                        Image(systemName: "arrow.left.arrow.right")
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundStyle(TransToolsTheme.accent)
-                    }
+                Picker("Dịch sang", selection: $model.targetLanguage) {
+                    ForEach(AppLanguage.allCases) { Text("\($0.flag) \($0.displayName)").tag($0) }
                 }
-                .buttonStyle(.plain)
-                .fixedSize(horizontal: true, vertical: false)
-                .help("Đổi chiều ngôn ngữ nhanh (⇄)")
-                .transition(.scale(scale: 0.8).combined(with: .opacity))
-
-                // Target Language Menu
-                Menu {
-                    Section("Ngôn ngữ đích (Phụ đề/Bản dịch)") {
-                        ForEach(AppLanguage.allCases) { lang in
-                            Button {
-                                model.targetLanguage = lang
-                            } label: {
-                                HStack {
-                                    Text("\(lang.flag) \(lang.displayName)")
-                                    if model.targetLanguage == lang {
-                                        Spacer()
-                                        Image(systemName: "checkmark")
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    Divider()
-
-                    Section("Cặp ngôn ngữ thông dụng") {
-                        presetButton(title: "🇺🇸 Tiếng Anh ⇄ 🇻🇳 Tiếng Việt", src: .english, dst: .vietnamese)
-                        presetButton(title: "🇮🇳 Tiếng Anh (Ấn Độ) ➔ 🇻🇳 Tiếng Việt", src: .englishIndia, dst: .vietnamese)
-                        presetButton(title: "🇮🇹 Tiếng Ý ⇄ 🇻🇳 Tiếng Việt", src: .italian, dst: .vietnamese)
-                        presetButton(title: "🇻🇳 Tiếng Việt ⇄ 🇺🇸 Tiếng Anh", src: .vietnamese, dst: .english)
-                        presetButton(title: "🇨🇳 Tiếng Trung ⇄ 🇻🇳 Tiếng Việt", src: .chinese, dst: .vietnamese)
-                        presetButton(title: "🇻🇳 Tiếng Việt ⇄ 🇨🇳 Tiếng Trung", src: .vietnamese, dst: .chinese)
-                        presetButton(title: "🇯🇵 Tiếng Nhật ⇄ 🇻🇳 Tiếng Việt", src: .japanese, dst: .vietnamese)
-                        presetButton(title: "🇰🇷 Tiếng Hàn ⇄ 🇻🇳 Tiếng Việt", src: .korean, dst: .vietnamese)
-                    }
-                } label: {
-                    HStack(spacing: 5) {
-                        Text(model.targetLanguage.flag)
-                            .font(.system(size: 13))
-                        Text(model.targetLanguage.shortName)
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 8, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                    }
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .padding(.horizontal, 8)
-                    .frame(height: 36)
-                    .background(Color(nsColor: .controlBackgroundColor))
-                    .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
-                    )
-                }
-                .buttonStyle(.plain)
-                .fixedSize(horizontal: true, vertical: false)
-                .help("Chọn ngôn ngữ dịch ra (phụ đề & ghi chú)")
-                .transition(.scale(scale: 0.8).combined(with: .opacity))
             }
+            Divider()
+            Section("Cặp thông dụng") {
+                presetButton("Tiếng Anh → Tiếng Việt", .english, .vietnamese)
+                presetButton("Tiếng Anh (Ấn Độ) → Tiếng Việt", .englishIndia, .vietnamese)
+                presetButton("Tiếng Việt → Tiếng Anh", .vietnamese, .english)
+                presetButton("Tiếng Trung → Tiếng Việt", .chinese, .vietnamese)
+                presetButton("Tiếng Nhật → Tiếng Việt", .japanese, .vietnamese)
+                presetButton("Tiếng Hàn → Tiếng Việt", .korean, .vietnamese)
+                presetButton("Tiếng Ý → Tiếng Việt", .italian, .vietnamese)
+            }
+        } label: {
+            PanelChipLabel(title: title, symbol: "globe")
         }
-        .animation(.spring(response: 0.35, dampingFraction: 0.75), value: model.subtitleMode)
-        .lineLimit(1)
-        .fixedSize(horizontal: true, vertical: false)
+        .help("Ngôn ngữ nói và ngôn ngữ dịch")
+        .accessibilityLabel("Ngôn ngữ: \(title)")
     }
 
-    private func presetButton(title: String, src: AppLanguage, dst: AppLanguage) -> some View {
+    private var title: String {
+        model.subtitleMode == .originalOnly
+            ? model.sourceLanguage.shortName
+            : "\(model.sourceLanguage.shortName) → \(model.targetLanguage.shortName)"
+    }
+
+    private func restartIfRunning() {
+        if model.running { Task { await model.restartSpeechRecognition() } }
+    }
+
+    private func presetButton(_ title: String, _ source: AppLanguage, _ target: AppLanguage) -> some View {
         Button(title) {
-            model.setLanguagePair(source: src, target: dst)
-            if model.running {
-                Task { await model.restartSpeechRecognition() }
-            }
+            model.setLanguagePair(source: source, target: target)
+            restartIfRunning()
         }
     }
 }
 
-// MARK: - Subtitle Display Mode Selector Menu
+// MARK: - Subtitle display mode
 
 struct SubtitleModeSelectorMenu: View {
     @ObservedObject var model: MeetingModel
 
     var body: some View {
         Menu {
-            Section("Chế độ hiển thị phụ đề") {
+            Picker("Hiển thị", selection: $model.subtitleMode) {
                 ForEach(SubtitleDisplayMode.allCases) { mode in
-                    Button {
-                        model.subtitleMode = mode
-                    } label: {
-                        HStack {
-                            Label(mode.title, systemImage: mode.icon)
-                            if model.subtitleMode == mode {
-                                Spacer()
-                                Image(systemName: "checkmark")
-                            }
-                        }
-                    }
+                    Label(mode.title, systemImage: mode.icon).tag(mode)
                 }
             }
+            .pickerStyle(.inline)
         } label: {
-            HStack(spacing: 5) {
-                Image(systemName: model.subtitleMode.icon)
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(model.subtitleMode == .originalOnly ? Color.green : TransToolsTheme.accent)
-                Text(model.subtitleMode.shortTitle)
-                    .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 8, weight: .semibold))
-                    .foregroundStyle(.secondary)
-            }
-            .lineLimit(1)
-            .fixedSize(horizontal: true, vertical: false)
-            .padding(.horizontal, 8)
-            .frame(height: 36)
-            .background(Color(nsColor: .controlBackgroundColor))
-            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .strokeBorder(model.subtitleMode == .originalOnly ? Color.green.opacity(0.35) : Color.primary.opacity(0.08), lineWidth: 1)
-            )
+            PanelChipLabel(title: model.subtitleMode.shortTitle, symbol: model.subtitleMode.icon)
         }
-        .buttonStyle(.plain)
-        .fixedSize(horizontal: true, vertical: false)
-        .help("Chế độ phụ đề: Song ngữ, Chỉ tiếng gốc (CC), hoặc Chỉ bản dịch")
+        .help("Song ngữ, chỉ lời gốc hoặc chỉ bản dịch")
     }
 }
 
@@ -7057,860 +6181,372 @@ struct SubtitleModeSelectorMenu: View {
 struct EarphoneTTSControlMenu: View {
     @ObservedObject var model: MeetingModel
     @ObservedObject var tts = TTSService.shared
-
-    @ObservedObject private var localModels = LocalTTSModelManager.shared
-    @ObservedObject private var externalModels = ExternalTTSModelManager.shared
+    @State private var showPanel = false
     @State private var showVoiceSettings = false
-    private var activeEngine: LanguageVoiceEngine {
-        let _ = externalModels.revision
-        return ModelManager.shared.routedEngine(for: activeLocale, localDefault: localModels.isNaturalVoiceEnabled, edgeDefault: tts.useEdgeNaturalVoice)
-    }
-    private var activeLocale: String {
-        tts.autoTarget == .translation ? model.targetLanguage.speechLocale : model.sourceLanguage.speechLocale
-    }
-
-    private var availableVoices: [TTSVoiceOption] {
-        tts.availableVoices(for: activeLocale)
-    }
 
     var body: some View {
-        Menu {
-            Section("Tai nghe & Đọc trực tiếp (TTS)") {
-                Button {
-                    tts.isAutoTTSEnabled.toggle()
-                } label: {
-                    HStack {
-                        Label(tts.isAutoTTSEnabled ? "Tắt tự động đọc tai nghe" : "Bật tự động đọc tai nghe", systemImage: tts.isAutoTTSEnabled ? "headphones" : "headphones")
-                        if tts.isAutoTTSEnabled {
-                            Spacer()
-                            Image(systemName: "checkmark")
-                        }
-                    }
-                }
-
-                Button {
-                    let lang = (tts.autoTarget == .translation ? model.targetLanguage : model.sourceLanguage)
-                    tts.preview(language: lang)
-                } label: {
-                    Label(tts.isSpeaking ? "Đang phát thử..." : "Nghe thử giọng đọc", systemImage: "speaker.wave.2")
-                }
-
-                if tts.isSpeaking {
-                    Button(role: .destructive) {
-                        tts.stop()
-                    } label: {
-                        Label("Dừng đọc ngay lập tức", systemImage: "stop.circle")
-                    }
-                }
+        // A button that opens the panel, drawn like the dropdowns beside it.
+        Button { showPanel.toggle() } label: {
+            Label {
+                Text(tts.isAutoTTSEnabled ? "Đọc vào tai nghe: bật" : "Đọc vào tai nghe")
+            } icon: {
+                Image(systemName: tts.isAutoTTSEnabled ? "headphones.circle.fill" : "headphones")
+                    .foregroundStyle(tts.isAutoTTSEnabled ? AnyShapeStyle(TransToolsTheme.accent) : AnyShapeStyle(.primary))
             }
-
-            Divider()
-
-            Section("Nội dung đọc vào tai nghe") {
-                ForEach(TTSService.AutoSpeakTarget.allCases) { target in
-                    Button {
-                        tts.autoTarget = target
-                    } label: {
-                        HStack {
-                            Text(target.title)
-                            if tts.autoTarget == target {
-                                Spacer()
-                                Image(systemName: "checkmark")
-                            }
-                        }
-                    }
-                }
+            .labelStyle(.titleAndIcon)
+        }
+        .buttonStyle(TransToolsDropdownButtonStyle(size: .compact))
+        .fixedSize()
+        .popover(isPresented: $showPanel, arrowEdge: .bottom) {
+            EarphoneTTSPanel(model: model) {
+                showPanel = false
+                showVoiceSettings = true
             }
-
-            Divider()
-
-            if activeEngine == .system || activeEngine == .local {
-            Section("Phong cách giọng đọc (Tone & Cảm xúc)") {
-                ForEach(VoiceTone.allCases) { tone in
-                    Button {
-                        tts.voiceTone = tone
-                    } label: {
-                        HStack {
-                            Text(tone.title)
-                            if tts.voiceTone == tone {
-                                Spacer()
-                                Image(systemName: "checkmark")
-                            }
-                        }
-                    }
-                }
-            }
-
-            Divider()
-
-            }
-            if let speechModel = activeEngine.externalModel {
-                Section(speechModel.title) {
-                    ForEach(speechModel.voices(for: activeLocale)) { voice in
-                        Button {
-                            UserDefaults.standard.set(voice.id, forKey: "TTS_" + speechModel.rawValue + "_Voice_" + LanguageVoicePreferences.code(activeLocale))
-                            externalModels.refresh()
-                        } label: {
-                            HStack { Text(voice.displayTitle); if speechModel.selectedVoice(for: activeLocale) == voice.id { Image(systemName: "checkmark") } }
-                        }
-                    }
-                }
-            } else {
-            Section("Giọng đọc (\(tts.autoTarget == .translation ? model.targetLanguage.shortName : model.sourceLanguage.shortName))") {
-                Button {
-                    tts.selectedVoiceID = nil
-                } label: {
-                    HStack {
-                        Text(activeEngine.isLocal ? "Tự động · Giọng dự phòng" : "Tự động chọn giọng")
-                        if tts.selectedVoiceID == nil {
-                            Spacer()
-                            Image(systemName: "checkmark")
-                        }
-                    }
-                }
-
-                ForEach(availableVoices) { voice in
-                    Button {
-                        tts.selectedVoiceID = voice.id
-                    } label: {
-                        HStack {
-                            Text(voice.displayName)
-                            if tts.selectedVoiceID == voice.id {
-                                Spacer()
-                                Image(systemName: "checkmark")
-                            }
-                        }
-                    }
-                }
-            }
-
-            Divider()
-
-            }
-            Section("Tốc độ giọng đọc") {
-                ForEach([Float(0.40), 0.44, 0.46, 0.52, 0.58], id: \.self) { rate in
-                    Button {
-                        tts.speechRate = rate
-                    } label: {
-                        HStack {
-                            Text(rate == 0.40 ? "Rất chậm - Luyện nghe (0.40x)" :
-                                 rate == 0.44 ? "Chậm rãi - Rõ từng chữ (0.44x)" :
-                                 rate == 0.46 ? "Chuẩn tự nhiên - Khuyên dùng (0.46x)" :
-                                 rate == 0.52 ? "Nhanh - Tốc độ họp (0.52x)" : "Rất nhanh (0.58x)")
-                            if abs(tts.speechRate - rate) < 0.001 {
-                                Spacer()
-                                Image(systemName: "checkmark")
-                            }
-                        }
-                    }
-                }
-                if ![Float(0.40), 0.44, 0.46, 0.52, 0.58].contains(where: { abs(tts.speechRate - $0) < 0.001 }) {
-                    Label("Tùy chỉnh (\(String(format: "%.2f", tts.speechRate))x)", systemImage: "checkmark")
-                }
-            }
-
-            Divider()
-
-            Button("Cấu hình giọng theo ngôn ngữ…") { showVoiceSettings = true }
-
-        } label: {
-            HStack(spacing: 5) {
-                ZStack {
-                    Image(systemName: tts.isAutoTTSEnabled ? "headphones.circle.fill" : "headphones")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(tts.isAutoTTSEnabled ? TransToolsTheme.navy : Color.secondary)
-
-                    if tts.isSpeaking {
-                        Circle()
-                            .fill(Color.green)
-                            .frame(width: 5, height: 5)
-                            .offset(x: 5, y: -5)
-                    }
-                }
-
-                Text(tts.isAutoTTSEnabled ? "Tai nghe: BẬT" : "Tai nghe")
-                    .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle(tts.isAutoTTSEnabled ? TransToolsTheme.navy : Color.primary)
-                    .lineLimit(1)
-
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 8, weight: .semibold))
-                    .foregroundStyle(.secondary)
-            }
-            .lineLimit(1)
-            .fixedSize(horizontal: true, vertical: false)
-            .padding(.horizontal, 8)
-            .frame(height: 36)
-            .background(Color(nsColor: .controlBackgroundColor))
-            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .strokeBorder(tts.isAutoTTSEnabled ? TransToolsTheme.navy.opacity(0.35) : Color.primary.opacity(0.08), lineWidth: 1)
-            )
         }
         .sheet(isPresented: $showVoiceSettings) {
             VStack(alignment: .leading, spacing: 18) {
                 HStack { Text("Giọng đọc & Phát âm").font(.title2.bold()); Spacer(); Button("Xong") { showVoiceSettings = false }.buttonStyle(TransToolsActionButtonStyle()) }
                 ScrollView { SpeechSettingsView(language: tts.autoTarget == .translation ? model.targetLanguage : model.sourceLanguage) }
-            }.padding(24).frame(width: 640, height: 620)
+            }.padding(24).transToolsSheetSize(width: 640, height: 620)
         }
-        .buttonStyle(.plain)
-        .fixedSize(horizontal: true, vertical: false)
-        .help("Text to Speech (TTS) phát trực tiếp qua tai nghe: Tự động phiên dịch giọng nói thì thầm vào tai nghe hoặc nghe phát âm")
+        .help("Tự động đọc bản dịch vào tai nghe, chọn giọng và tốc độ")
+        .accessibilityLabel(tts.isAutoTTSEnabled ? "Đọc vào tai nghe: bật" : "Đọc vào tai nghe: tắt")
     }
 }
 
-// MARK: - Tab 1: Meeting & Live Captions
+/// The headphone reading controls: a real on/off switch, then what to read, the voice, the
+/// tone and the speed, laid out as grouped rows like the Settings window.
+struct EarphoneTTSPanel: View {
+    @ObservedObject var model: MeetingModel
+    var openVoiceSettings: () -> Void
+    @ObservedObject private var tts = TTSService.shared
+    @ObservedObject private var localModels = LocalTTSModelManager.shared
+    @ObservedObject private var externalModels = ExternalTTSModelManager.shared
 
-struct MeetingView: View {
+    /// The trailing column of the voice rows. Fixed, so a long voice name truncates
+    /// instead of pushing over the row title.
+    static let pickerWidth: CGFloat = 210
+
+    static let rates: [(Float, String, String)] = [
+        (0.40, "Rất chậm", "Rất chậm · Luyện nghe (0.40x)"),
+        (0.44, "Chậm rãi", "Chậm rãi · Rõ từng chữ (0.44x)"),
+        (0.46, "Tự nhiên", "Tự nhiên · Khuyên dùng (0.46x)"),
+        (0.52, "Nhanh", "Nhanh · Tốc độ họp (0.52x)"),
+        (0.58, "Rất nhanh", "Rất nhanh (0.58x)"),
+    ]
+
+    private var activeEngine: LanguageVoiceEngine {
+        let _ = externalModels.revision
+        return ModelManager.shared.routedEngine(for: activeLocale, localDefault: localModels.isNaturalVoiceEnabled, edgeDefault: tts.useEdgeNaturalVoice)
+    }
+    private var activeLanguage: AppLanguage {
+        tts.autoTarget == .translation ? model.targetLanguage : model.sourceLanguage
+    }
+    private var activeLocale: String { activeLanguage.speechLocale }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            SettingsGroup {
+                SettingsToggleRow("Đọc vào tai nghe",
+                                  subtitle: "Tự động đọc câu mới trong lúc họp.",
+                                  icon: "headphones", iconColor: .blue,
+                                  isOn: $tts.isAutoTTSEnabled)
+                SettingsDivider()
+                SettingsRow("Nội dung đọc") {
+                    Picker("Nội dung đọc", selection: $tts.autoTarget) {
+                        ForEach(TTSService.AutoSpeakTarget.allCases) { target in
+                            Text(target.shortTitle).tag(target)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: 150)
+                }
+            }
+
+            SettingsGroup("Giọng đọc " + activeLanguage.displayName.prefix(1).lowercased() + activeLanguage.displayName.dropFirst()) {
+                SettingsRow("Giọng") { voicePicker }
+                if activeEngine == .system || activeEngine == .local {
+                    SettingsDivider()
+                    SettingsRow("Phong cách") {
+                        FittedPicker(title: "Phong cách giọng đọc", selection: $tts.voiceTone,
+                                     current: Self.shortLabel(tts.voiceTone.title)) {
+                            ForEach(VoiceTone.allCases) { tone in Text(tone.title).tag(tone) }
+                        }
+                    }
+                }
+                SettingsDivider()
+                SettingsRow("Tốc độ") {
+                    FittedPicker(title: "Tốc độ giọng đọc", selection: $tts.speechRate, current: rateTitle) {
+                        ForEach(Self.rates, id: \.0) { rate in Text(rate.2).tag(rate.0) }
+                    }
+                }
+            }
+
+            HStack(spacing: 8) {
+                if tts.isSpeaking {
+                    Button(role: .destructive) { tts.stop() } label: {
+                        Label("Dừng đọc", systemImage: "stop.fill")
+                    }
+                    .buttonStyle(TransToolsActionButtonStyle(height: TransToolsControlSize.compact.height))
+                } else {
+                    Button { tts.preview(language: activeLanguage) } label: {
+                        Label("Nghe thử", systemImage: "play.fill")
+                    }
+                    .buttonStyle(TransToolsActionButtonStyle(prominent: true, height: TransToolsControlSize.compact.height))
+                }
+                Spacer(minLength: 8)
+                Button("Cấu hình theo ngôn ngữ…", action: openVoiceSettings)
+                    .buttonStyle(TransToolsActionButtonStyle(height: TransToolsControlSize.compact.height))
+            }
+        }
+        .padding(14)
+        .frame(width: 380)
+    }
+
+    /// "Tự nhiên & Chuẩn mực (Khuyên dùng)" → "Tự nhiên & Chuẩn mực": the closed picker only
+    /// needs the name; the open menu keeps the full title.
+    static func shortLabel(_ title: String) -> String {
+        title.components(separatedBy: " (").first ?? title
+    }
+
+    private var rateTitle: String {
+        Self.rates.first { abs($0.0 - tts.speechRate) < 0.001 }?.1 ?? String(format: "Tùy chỉnh · %.2fx", tts.speechRate)
+    }
+
+    @ViewBuilder private var voicePicker: some View {
+        if let speechModel = activeEngine.externalModel {
+            let key = "TTS_" + speechModel.rawValue + "_Voice_" + LanguageVoicePreferences.code(activeLocale)
+            let voices = speechModel.voices(for: activeLocale)
+            let current = speechModel.selectedVoice(for: activeLocale)
+            FittedPicker(title: speechModel.title,
+                         selection: Binding(get: { current }, set: { id in
+                             UserDefaults.standard.set(id, forKey: key)
+                             externalModels.refresh()
+                         }),
+                         current: voices.first { $0.id == current }?.displayTitle ?? speechModel.title) {
+                ForEach(voices) { voice in Text(voice.displayTitle).tag(voice.id) }
+            }
+        } else {
+            let voices = tts.availableVoices(for: activeLocale)
+            let automatic = activeEngine.isLocal ? "Tự động · Giọng dự phòng" : "Tự động chọn giọng"
+            FittedPicker(title: "Giọng đọc", selection: $tts.selectedVoiceID,
+                         current: voices.first { $0.id == tts.selectedVoiceID }?.displayName ?? automatic) {
+                Text(automatic).tag(String?.none)
+                ForEach(voices) { voice in Text(voice.displayName).tag(Optional(voice.id)) }
+            }
+        }
+    }
+}
+
+/// A compact dropdown for the panel's trailing column: hugs a short label, and when the label
+/// is wider than the column it fills the column and truncates with "…", so it never runs over
+/// the row title.
+private struct FittedPicker<Value: Hashable, Options: View>: View {
+    let title: String
+    @Binding var selection: Value
+    let current: String
+    @ViewBuilder let options: () -> Options
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            TransToolsPickerMenu(title: title, selection: $selection, current: current, size: .compact, options: options)
+            TransToolsPickerMenu(title: title, selection: $selection, current: current, size: .compact, fill: true, options: options)
+        }
+        .frame(width: EarphoneTTSPanel.pickerWidth, alignment: .trailing)
+    }
+}
+
+// MARK: - Meeting panel parts
+
+/// A warning above the stream row, with the action that fixes it.
+struct MeetingWarningBar: View {
     @ObservedObject var model: MeetingModel
 
     var body: some View {
-        VStack(spacing: 12) {
-            // Control Hub Card
-            VStack(spacing: 8) {
-                HStack(spacing: 8) {
-                    // Audio Source Selector - Spacious Modern Menu
-                    AudioSourceSelectorMenu(model: model)
-
-                    // Standalone Quick Refresh Button
-                    Button {
-                        Task { await model.refresh(userInitiated: true) }
-                    } label: {
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                .fill(Color(nsColor: .controlBackgroundColor))
-                                .frame(width: 32, height: 36)
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                        .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
-                                )
-
-                            Image(systemName: "arrow.clockwise")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .buttonStyle(.plain)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .help("Tải lại danh sách ứng dụng")
-                    .disabled(model.running || model.busy)
-
-                    // Language Pair Selector & Quick Swap
-                    LanguagePairSelectorMenu(model: model)
-                        .layoutPriority(1)
-
-                    // Subtitle Display Mode Selector
-                    SubtitleModeSelectorMenu(model: model)
-                        .layoutPriority(1)
-
-                    // Earphone Text-to-Speech (TTS) Mode
-                    EarphoneTTSControlMenu(model: model)
-                        .layoutPriority(1)
-
-                    Spacer(minLength: 8)
-
-                    // Live Signal & Audio Monitor Pill
-                    TimelineView(.periodic(from: .now, by: 1)) { context in
-                        HStack(spacing: 6) {
-                            Circle()
-                                .fill(model.running ? Color.green : Color.gray.opacity(0.7))
-                                .frame(width: 7, height: 7)
-                                .shadow(color: model.running ? .green.opacity(0.8) : .clear, radius: 3)
-
-                            if model.running {
-                                let hasSignal = model.lastAudio.map { context.date.timeIntervalSince($0) < 3 } ?? false
-                                HStack(spacing: 5) {
-                                    IsolatedAudioMeterView(meter: model.audioMeter)
-                                    Text(hasSignal ? "Đang thu tín hiệu" : "Chờ âm thanh...")
-                                        .font(.system(size: 11, weight: .semibold))
-                                }
-                                .foregroundStyle(hasSignal ? .green : .secondary)
-                            } else {
-                                Text("Sẵn sàng")
-                                    .font(.system(size: 11, weight: .medium))
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        .padding(.horizontal, 12)
-                        .frame(height: 36)
-                        .background(Color(nsColor: .controlBackgroundColor))
-                        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                .strokeBorder(Color.primary.opacity(0.06), lineWidth: 1)
-                        )
-                    }
-
-                    // Prominent Start / Stop Button
-                    Button {
-                        Task {
-                            if model.running {
-                                await model.stop()
-                            } else {
-                                await model.start()
-                            }
-                        }
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: model.running ? "stop.fill" : "play.fill")
-                                .font(.system(size: 11, weight: .bold))
-
-                            Text(model.running ? "Dừng phiên" : "Bắt đầu")
-                                .font(.system(size: 12, weight: .bold))
-                        }
-                        .padding(.horizontal, 16)
-                        .frame(height: 36)
-                        .foregroundStyle(.white)
-                        .background(
-                            model.running
-                                ? LinearGradient(colors: [Color.red, Color(red: 0.85, green: 0.2, blue: 0.2)], startPoint: .topLeading, endPoint: .bottomTrailing)
-                                : LinearGradient(colors: [TransToolsTheme.accent, TransToolsTheme.navy], startPoint: .topLeading, endPoint: .bottomTrailing)
-                        )
-                        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                        .shadow(
-                            color: (model.running ? Color.red : TransToolsTheme.accent).opacity(0.25),
-                            radius: 6,
-                            y: 2
-                        )
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(model.busy)
-                }
-
-                // Status or Warning Banner
-                if !model.warning.isEmpty {
-                    HStack(spacing: 8) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .foregroundStyle(.orange)
-                        Text(model.warning)
-                            .font(.system(size: 12))
-                            .foregroundStyle(.orange)
-
-                        Spacer()
-
-                        if model.warning.localizedCaseInsensitiveContains("Dictation") || model.warning.localizedCaseInsensitiveContains("Siri") {
-                            Button {
-                                model.promptPermissionSettings(for: .dictation)
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Image(systemName: "keyboard")
-                                    Text("Mở Cài đặt Bàn phím")
-                                }
-                                .font(.system(size: 11, weight: .bold))
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                                .background(Color.orange)
-                                .foregroundStyle(.white)
-                                .clipShape(Capsule())
-                            }
-                            .buttonStyle(.plain)
-                        } else if model.warning.localizedCaseInsensitiveContains("Microphone") {
-                            Button {
-                                model.promptPermissionSettings(for: .microphone)
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Image(systemName: "mic.fill")
-                                    Text("Cấp quyền Microphone")
-                                }
-                                .font(.system(size: 11, weight: .bold))
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                                .background(Color.orange)
-                                .foregroundStyle(.white)
-                                .clipShape(Capsule())
-                            }
-                            .buttonStyle(.plain)
-                        } else if model.warning.localizedCaseInsensitiveContains("Speech Recognition") {
-                            Button {
-                                model.promptPermissionSettings(for: .speechRecognition)
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Image(systemName: "waveform.and.mic")
-                                    Text("Cấp quyền Nhận diện giọng nói")
-                                }
-                                .font(.system(size: 11, weight: .bold))
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                                .background(Color.orange)
-                                .foregroundStyle(.white)
-                                .clipShape(Capsule())
-                            }
-                            .buttonStyle(.plain)
-                        } else if model.warning.localizedCaseInsensitiveContains("màn hình") || model.warning.localizedCaseInsensitiveContains("Screen") || model.warning.localizedCaseInsensitiveContains("TCC") {
-                            HStack(spacing: 8) {
-                                Button {
-                                    model.promptPermissionSettings(for: .screenCapture)
-                                } label: {
-                                    HStack(spacing: 4) {
-                                        Image(systemName: "lock.shield.fill")
-                                        Text("Cấp quyền trong Cài đặt")
-                                    }
-                                    .font(.system(size: 11, weight: .bold))
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 5)
-                                    .background(Color.orange)
-                                    .foregroundStyle(.white)
-                                    .clipShape(Capsule())
-                                }
-                                .buttonStyle(.plain)
-
-                                Button {
-                                    model.restartApp()
-                                } label: {
-                                    HStack(spacing: 4) {
-                                        Image(systemName: "arrow.clockwise.circle.fill")
-                                        Text("Khởi động lại App để áp dụng")
-                                    }
-                                    .font(.system(size: 11, weight: .bold))
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 5)
-                                    .background(TransToolsTheme.accent)
-                                    .foregroundStyle(.white)
-                                    .clipShape(Capsule())
-                                }
-                                .buttonStyle(.plain)
-                                .help("macOS yêu cầu khởi động lại ứng dụng sau khi bật quyền Screen & System Audio")
-                            }
-                        }
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(Color.orange.opacity(0.1))
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                }
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .background(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(Color(nsColor: .controlBackgroundColor).opacity(0.6))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.06), lineWidth: 1)
-            )
-
-            // Permanent Keyboard Shortcut & Developer Phrases Guide on Main Dashboard
-            KeyboardShortcutGuideCard()
-
-            // Subtitle Stream Section
-            ZStack {
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .fill(Color(nsColor: .controlBackgroundColor).opacity(model.captions.isEmpty && !model.running ? 0 : 0.3))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .strokeBorder(Color.primary.opacity(0.06), lineWidth: 1)
-                    )
-
-                if model.captions.isEmpty {
-                    if model.running {
-                        VStack(spacing: 16) {
-                            if model.showMascot {
-                                MiniAvatarView(size: 100, style: model.mascotStyle, isWorking: true)
-                                    .padding(.bottom, 2)
-                            } else {
-                                HStack(spacing: 4) {
-                                    ForEach(0..<5) { i in
-                                        RoundedRectangle(cornerRadius: 1.5)
-                                            .fill(LinearGradient(colors: [.green, .teal], startPoint: .top, endPoint: .bottom))
-                                            .frame(width: 3.5, height: CGFloat(10 + (i % 3) * 8))
-                                    }
-                                }
-                                .padding(.bottom, 4)
-                            }
-
-                            VStack(spacing: 6) {
-                                Text("Đang lắng nghe âm thanh...")
-                                    .font(.system(size: 16, weight: .bold, design: .rounded))
-
-                                Text(model.hasReceivedAudio
-                                    ? "Đã kết nối luồng âm thanh! Phụ đề đang hiển thị theo thời gian thực khi có người nói..."
-                                    : "Đang chờ phát hiện giọng nói từ nguồn âm thanh đã chọn...")
-                                    .font(.system(size: 13))
-                                    .foregroundStyle(.secondary)
-                                    .multilineTextAlignment(.center)
-                                    .frame(maxWidth: 420)
-                            }
-                        }
-                        .padding(32)
-                        .transition(.opacity)
-                    } else {
-                        VStack(spacing: 16) {
-                            Image(systemName: "waveform.badge.mic")
-                                .font(.system(size: 46))
-                                .foregroundStyle(TransToolsTheme.accent)
-                                .padding(.bottom, 4)
-
-                            VStack(spacing: 6) {
-                                Text("Sẵn sàng nghe & phiên dịch")
-                                    .font(.system(size: 17, weight: .bold, design: .rounded))
-
-                                Text("Chọn nguồn âm để bắt đầu")
-                                    .font(.system(size: 13))
-                                    .foregroundStyle(.secondary)
-                                    .multilineTextAlignment(.center)
-                                    .frame(maxWidth: 420)
-                            }
-
-                            // Feature badges
-                            HStack(spacing: 12) {
-                                FeatureBadge(icon: "lock.shield", text: "Nhận diện tiếng Anh offline")
-                                FeatureBadge(icon: "sparkles", text: "Translate Tiếng Việt")
-                                FeatureBadge(icon: "speaker.wave.3", text: "Thu mọi âm thanh hệ thống")
-                            }
-                            .padding(.top, 4)
-                        }
-                        .padding(32)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-
-                    }
-                } else {
-                    ScrollViewReader { proxy in
-                        ScrollView {
-                            LazyVStack(spacing: 12) {
-                                ForEach(model.captions) { row in
-                                    CaptionCardView(
-                                        caption: row,
-                                        isLive: (row.id == model.currentID && model.running),
-                                        mode: model.subtitleMode,
-                                        sourceLanguage: model.sourceLanguage,
-                                        targetLanguage: model.targetLanguage,
-                                        translationEngineLabel: model.subtitleEngineLabel
-                                    )
-                                    .equatable()
-                                    .id(row.id)
-                                }
-
-                                // Khoảng hở dưới đáy giúp card cuối không bị dính sát mép dưới container
-                                Color.clear
-                                    .frame(height: 38)
-                                    .id("SCROLL_BOTTOM_ANCHOR")
-                            }
-                            .padding(.horizontal, 16)
-                            .padding(.top, 16)
-                            .padding(.bottom, 8)
-                        }
-                        .onChange(of: model.captions.count) { _, _ in
-                            withAnimation(.easeOut(duration: 0.25)) {
-                                proxy.scrollTo("SCROLL_BOTTOM_ANCHOR", anchor: .bottom)
-                            }
-                        }
-                    }
-                }
-            }
-            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-
-            // Bottom Toolbar / Status & Export Bar
-            HStack(spacing: 12) {
-                HStack(spacing: 6) {
-                    Text("\(model.captions.count)")
-                        .font(.system(size: 11, weight: .bold, design: .monospaced))
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Color.secondary.opacity(0.15))
-                        .clipShape(Capsule())
-
-                    Text("đoạn phụ đề • \(model.sourceLanguage.shortName) → \(model.targetLanguage.shortName) • \(model.subtitleMode.shortTitle)")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                }
-
-                Spacer()
-
-                if !model.captions.isEmpty && !model.running {
-                    Button(role: .destructive) {
-                        model.clearCaptions()
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "trash")
-                            Text("Xóa bảng ghi")
-                        }
-                    }
-                    .buttonStyle(TransToolsActionButtonStyle())
-                }
-
-                HStack(spacing: 8) {
-                    Button {
-                        model.saveCurrentSession()
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "book.closed.fill")
-                            Text("Lưu Sổ tay")
-                        }
-                    }
-                    .buttonStyle(TransToolsActionButtonStyle())
-                    .disabled(model.captions.isEmpty)
-                    .help("Lưu toàn bộ hội thoại cuộc họp vào Sổ tay để xem lại bất cứ lúc nào")
-
-                    Button {
-                        model.exportCurrentDocx()
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "doc.richtext.fill")
-                            Text("Xuất Word")
-                        }
-                    }
-                    .buttonStyle(TransToolsActionButtonStyle())
-                    .disabled(model.captions.isEmpty || model.running)
-                    .help("Xuất biên bản cuộc họp và bảng hội thoại song ngữ sang Microsoft Word (.docx)")
-
-                    Button {
-                        model.export(srt: false)
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "doc.text")
-                            Text("Xuất TXT")
-                        }
-                    }
-                    .buttonStyle(TransToolsActionButtonStyle())
-                    .disabled(model.captions.isEmpty || model.running)
-
-                    Button {
-                        model.export(srt: true)
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "captions.bubble.fill")
-                            Text("Xuất SRT")
-                        }
-                    }
-                    .buttonStyle(TransToolsActionButtonStyle())
-                    .disabled(model.captions.isEmpty || model.running)
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-            .background(Color.white.opacity(0.94), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(TransToolsTheme.accent.opacity(0.18), lineWidth: 1))
+        HStack(spacing: TransToolsSpacing.s) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(TransToolsStatusColor.warning.color)
+            Text(model.warning)
+                .font(TransToolsTypography.footnote.font)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: TransToolsSpacing.s)
+            actions
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 10)
-        .padding(.bottom, 14)
+        .controlSize(.small)
+        .padding(.horizontal, TransToolsSpacing.l)
+        .padding(.vertical, TransToolsSpacing.s)
+        .background(TransToolsStatusColor.warning.color.opacity(TransToolsStatusColor.tintOpacity))
+    }
+
+    @ViewBuilder
+    private var actions: some View {
+        let text = model.warning
+        if text.localizedCaseInsensitiveContains("Dictation") || text.localizedCaseInsensitiveContains("Siri") {
+            Button("Mở Cài đặt bàn phím") { model.promptPermissionSettings(for: .dictation) }
+        } else if text.localizedCaseInsensitiveContains("Microphone") {
+            Button("Cấp quyền micro") { model.promptPermissionSettings(for: .microphone) }
+        } else if text.localizedCaseInsensitiveContains("Speech Recognition") {
+            Button("Cấp quyền nhận diện giọng nói") { model.promptPermissionSettings(for: .speechRecognition) }
+        } else if text.localizedCaseInsensitiveContains("màn hình") || text.localizedCaseInsensitiveContains("Screen")
+                    || text.localizedCaseInsensitiveContains("TCC") {
+            Button("Cấp quyền ghi màn hình") { model.promptPermissionSettings(for: .screenCapture) }
+            Button("Khởi động lại app") { model.restartApp() }
+                .help("macOS cần khởi động lại app sau khi bật quyền ghi màn hình và âm thanh hệ thống")
+        }
     }
 }
 
-// MARK: - Caption Card View
+// MARK: - Caption row
 
 struct CaptionCardView: View, Equatable {
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.caption == rhs.caption && lhs.isLive == rhs.isLive &&
         lhs.mode == rhs.mode && lhs.sourceLanguage == rhs.sourceLanguage &&
         lhs.targetLanguage == rhs.targetLanguage &&
-        lhs.translationEngineLabel == rhs.translationEngineLabel
+        lhs.translationEngineLabel == rhs.translationEngineLabel && lhs.roleLabel == rhs.roleLabel
     }
     let caption: Caption
+    /// "Đối tác" / "Tôi" in a two-stream meeting (FR-009a).
+    var roleLabel: String? = nil
     var isLive: Bool = false
     var mode: SubtitleDisplayMode = .bilingual
     var sourceLanguage: AppLanguage = .english
     var targetLanguage: AppLanguage = .vietnamese
     var translationEngineLabel: String = ""
     @ObservedObject private var tts = TTSService.shared
-    @State private var copiedOriginal = false
-    @State private var copiedVietnamese = false
+    @State private var hovering = false
+
+    private var showsOriginal: Bool { mode != .translationOnly && !caption.original.isEmpty }
+    private var showsTranslation: Bool { mode != .originalOnly }
+    private var isSpeaking: Bool {
+        tts.isSpeaking && (tts.currentlySpeakingCaptionID == caption.id
+            || tts.currentlySpeakingText == caption.original || tts.currentlySpeakingText == caption.vietnamese)
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            // Header Row: Timestamp + Actions
-            HStack(spacing: 8) {
-                HStack(spacing: 4) {
-                    Image(systemName: "clock")
-                        .font(.system(size: 10))
-                    Text(MeetingModel.timestamp(caption.start))
-                        .font(.system(size: 11, weight: .medium, design: .monospaced))
-                }
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background(Color.secondary.opacity(0.1))
-                .clipShape(Capsule())
+        HStack(alignment: .firstTextBaseline, spacing: TransToolsSpacing.m) {
+            gutter.frame(width: 64, alignment: .leading)
 
-                if isLive {
-                    HStack(spacing: 4) {
-                        Circle()
-                            .fill(Color.green)
-                            .frame(width: 6, height: 6)
-                        Text("Đang nói…")
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(Color.green)
-                    }
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2.5)
-                    .background(Color.green.opacity(0.12))
-                    .clipShape(Capsule())
-                }
-
-                if tts.isSpeaking && (tts.currentlySpeakingCaptionID == caption.id || tts.currentlySpeakingText == caption.original || tts.currentlySpeakingText == caption.vietnamese) {
-                    HStack(spacing: 3) {
-                        Image(systemName: "headphones")
-                        Image(systemName: "waveform")
-                    }
-                    .font(.system(size: 9.5, weight: .bold))
-                    .foregroundStyle(TransToolsTheme.navy)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2.5)
-                    .background(TransToolsTheme.navy.opacity(0.12))
-                    .clipShape(Capsule())
-                }
-
-                Spacer()
-
-                // Speak Original Button
-                if mode != .translationOnly && !caption.original.isEmpty {
-                    let isSpeakingOrig = tts.isSpeaking && tts.currentlySpeakingText == caption.original
-                    Button {
-                        if isSpeakingOrig {
-                            tts.stop()
-                        } else {
-                            tts.speak(id: caption.id, text: caption.original, language: sourceLanguage)
-                        }
-                    } label: {
-                        HStack(spacing: 3) {
-                            Image(systemName: isSpeakingOrig ? "speaker.wave.3.fill" : "speaker.wave.2")
-                            Text("Đọc")
-                        }
-                    }
-                    .buttonStyle(TransToolsActionButtonStyle(height: 26))
-                    .help("Nghe phát âm tiếng gốc (\(sourceLanguage.displayName))")
-                }
-
-                // Copy Original Button
-                if mode != .translationOnly && !caption.original.isEmpty {
-                    Button {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(caption.original, forType: .string)
-                        copiedOriginal = true
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { copiedOriginal = false }
-                    } label: {
-                        HStack(spacing: 3) {
-                            Image(systemName: copiedOriginal ? "checkmark" : "doc.on.doc")
-                            Text(sourceLanguage.shortName.uppercased())
-                        }
-                    }
-                    .buttonStyle(TransToolsActionButtonStyle(height: 26))
-                    .help("Sao chép câu tiếng gốc")
-                }
-
-                // Speak Translation Button
-                if mode != .originalOnly && !caption.vietnamese.isEmpty {
-                    let isSpeakingTrans = tts.isSpeaking && tts.currentlySpeakingText == caption.vietnamese
-                    Button {
-                        if isSpeakingTrans {
-                            tts.stop()
-                        } else {
-                            tts.speak(id: caption.id, text: caption.vietnamese, language: targetLanguage)
-                        }
-                    } label: {
-                        HStack(spacing: 3) {
-                            Image(systemName: isSpeakingTrans ? "speaker.wave.3.fill" : "speaker.wave.2")
-                            Text("Dịch")
-                        }
-                    }
-                    .buttonStyle(TransToolsActionButtonStyle(height: 26))
-                    .help("Nghe bản dịch (\(targetLanguage.displayName))")
-                }
-
-                // Copy Translation Button
-                if mode != .originalOnly && !caption.vietnamese.isEmpty {
-                    Button {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(caption.vietnamese, forType: .string)
-                        copiedVietnamese = true
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { copiedVietnamese = false }
-                    } label: {
-                        HStack(spacing: 3) {
-                            Image(systemName: copiedVietnamese ? "checkmark" : "doc.on.doc")
-                            Text(targetLanguage.shortName.uppercased())
-                        }
-                    }
-                    .buttonStyle(TransToolsActionButtonStyle(height: 26))
-                    .help("Sao chép bản dịch")
-                }
-            }
-
-            // Original Source Text
-            if mode != .translationOnly {
-                HStack(alignment: .top, spacing: 8) {
-                    Text(sourceLanguage.shortName.uppercased())
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(.blue.opacity(0.8))
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 2)
-                        .background(TransToolsTheme.accent.opacity(0.12))
-                        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
-                        .padding(.top, 1)
-
+            VStack(alignment: .leading, spacing: TransToolsSpacing.xs) {
+                if showsOriginal {
                     Text(caption.original)
-                        .font(.system(size: mode == .originalOnly ? 15 : 14, weight: mode == .originalOnly ? .semibold : .regular))
-                        .foregroundStyle(mode == .originalOnly ? .primary : .secondary)
+                        .font(TransToolsTypography.body.font)
+                        .foregroundStyle(mode == .originalOnly ? Color.primary : Color.glassSecondary)
                         .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityLabel("Lời gốc: \(caption.original)")
+                        .accessibilitySortPriority(2)
                 }
-            }
-
-            // Translation Text
-            if mode != .originalOnly {
-                HStack(alignment: .top, spacing: 8) {
-                    Text(targetLanguage.shortName.uppercased())
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(.green.opacity(0.9))
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 2)
-                        .background(Color.green.opacity(0.12))
-                        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
-                        .padding(.top, 2)
-
+                if showsTranslation {
                     if caption.vietnamese.isEmpty {
-                        HStack(spacing: 6) {
-                            ProgressView().controlSize(.small)
-                            Text("Đang dịch...")
-                                .font(.system(size: 14, weight: .medium))
-                                .foregroundStyle(.secondary)
-                        }
+                        Text("Đang dịch…")
+                            .font(TransToolsTypography.body.font)
+                            .foregroundStyle(.glassTertiary)
                     } else {
                         Text(caption.vietnamese)
-                            .font(.system(size: 15, weight: .semibold, design: .rounded))
+                            .font(TransToolsTypography.body.font.weight(.medium))
                             .foregroundStyle(.primary)
                             .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .accessibilityLabel("Bản dịch: \(caption.vietnamese)")
+                            .accessibilitySortPriority(1)
                     }
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            actionsMenu
+                .opacity(hovering || isSpeaking ? 1 : 0.35)
         }
-        .padding(14)
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(Color(nsColor: .controlBackgroundColor))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(isLive ? TransToolsTheme.accent.opacity(0.35) : Color.primary.opacity(0.06), lineWidth: isLive ? 1.5 : 1)
-        )
-        .shadow(color: isLive ? TransToolsTheme.accent.opacity(0.08) : Color.black.opacity(0.03), radius: isLive ? 8 : 4, y: isLive ? 2 : 1)
-        .animation(.easeInOut(duration: 0.25), value: isLive)
+        .padding(.horizontal, TransToolsSpacing.l)
+        .padding(.vertical, TransToolsSpacing.s + 2)
+        .background(isLive ? TransToolsStatusColor.listening.color.opacity(0.06) : Color.clear)
+        .contentShape(Rectangle())
+        .onHover { hovering = $0 }
+        .contextMenu { actions }
+        // VoiceOver reads speaker, original, translation, then the actions (contracts/meeting-ui.md §5).
+        .accessibilityElement(children: .contain)
     }
-}
 
-// MARK: - Feature Badge Pill
-
-struct FeatureBadge: View {
-    let icon: String
-    let text: String
-
-    var body: some View {
-        HStack(spacing: 5) {
-            Image(systemName: icon)
-                .font(.system(size: 11))
-                .foregroundStyle(TransToolsTheme.accent)
-            Text(text)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(.secondary)
+    private var gutter: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(Self.elapsed(caption.start))
+                .font(TransToolsTypography.caption.font.monospacedDigit())
+                .foregroundStyle(.glassSecondary)
+            if let roleLabel {
+                Text(roleLabel)
+                    .font(TransToolsTypography.caption.font.weight(.semibold))
+                    .foregroundStyle((caption.streamRole ?? .partner).statusColor.color)
+                    .accessibilityLabel("Người nói: \(roleLabel)")
+                    .accessibilitySortPriority(3)
+            }
+            if isLive {
+                Label("Đang nói", systemImage: "circle.fill")
+                    .labelStyle(.titleAndIcon)
+                    .font(TransToolsTypography.caption.font)
+                    .imageScale(.small)
+                    .foregroundStyle(TransToolsStatusColor.listening.color)
+            }
+            if isSpeaking {
+                Image(systemName: "headphones")
+                    .font(TransToolsTypography.caption.font)
+                    .foregroundStyle(.glassSecondary)
+                    .accessibilityLabel("Đang đọc vào tai nghe")
+            }
+            if caption.echoSuspected {
+                Text("Nghi tiếng vọng")
+                    .font(TransToolsTypography.caption.font)
+                    .foregroundStyle(TransToolsStatusColor.warning.color)
+                    .help("Micro có thể đã thu lại tiếng loa; câu này không hiện trong phụ đề trực tiếp")
+            }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 5)
-        .background(Color(nsColor: .controlBackgroundColor))
-        .clipShape(Capsule())
-        .overlay(Capsule().strokeBorder(Color.primary.opacity(0.06), lineWidth: 1))
+    }
+
+    private var actionsMenu: some View {
+        Menu { actions } label: {
+            Image(systemName: "ellipsis.circle")
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Đọc hoặc sao chép câu này")
+        .accessibilityLabel("Thao tác với câu")
+    }
+
+    @ViewBuilder
+    private var actions: some View {
+        if showsOriginal {
+            Button("Đọc lời gốc") { speak(caption.original, sourceLanguage) }
+            Button("Sao chép lời gốc") { copy(caption.original) }
+        }
+        if showsTranslation && !caption.vietnamese.isEmpty {
+            Button("Đọc bản dịch") { speak(caption.vietnamese, targetLanguage) }
+            Button("Sao chép bản dịch") { copy(caption.vietnamese) }
+        }
+        if mode == .bilingual && !caption.original.isEmpty && !caption.vietnamese.isEmpty {
+            // FR-020
+            Button("Sao chép cả hai") { copy(caption.original + "\n" + caption.vietnamese) }
+        }
+        if tts.isSpeaking {
+            Divider()
+            Button("Dừng đọc") { tts.stop() }
+        }
+    }
+
+    private func speak(_ text: String, _ language: AppLanguage) {
+        if tts.isSpeaking && tts.currentlySpeakingText == text { tts.stop() }
+        else { tts.speak(id: caption.id, text: text, language: language) }
+    }
+
+    /// "0:12" or "1:02:05": short elapsed time for the row (exports keep the SRT format).
+    static func elapsed(_ seconds: TimeInterval) -> String {
+        let total = max(0, Int(seconds))
+        let (h, m, s) = (total / 3600, total / 60 % 60, total % 60)
+        return h > 0 ? String(format: "%d:%02d:%02d", h, m, s) : String(format: "%d:%02d", m, s)
+    }
+
+    private func copy(_ text: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
     }
 }
 
@@ -7937,29 +6573,29 @@ struct QuickTranslateView: View {
     @State private var polishing = false
     @State private var lastActionWasPolish = false
     @State private var polishedLanguage: AppLanguage = .english
+    @State private var translateTask: Task<Void, Never>?
+    @State private var alternativesTask: Task<Void, Never>?
 
     var body: some View {
-        VStack(spacing: 16) {
-            HStack(spacing: 16) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Dịch nhanh").font(.title2.bold())
-                    Text("Dịch, sửa ngữ pháp và chọn cách diễn đạt phù hợp")
-                        .font(.callout).foregroundStyle(.secondary)
-                }
-                Spacer()
+        VStack(spacing: 14) {
+            TransToolsFlowLayout(spacing: 8) {
+                TransToolsStudioBadge(title: model.domainSpecialty.title,
+                    icon: model.domainSpecialty.icon, tint: TransToolsTheme.accent, size: .regular)
                 translationActions
                 Button { showContext.toggle() } label: {
                     Label(showContext ? "Thu gọn" : "Ngữ cảnh & Mẫu câu", systemImage: "slider.horizontal.3")
-                }.buttonStyle(SettingsActionButtonStyle())
+                }.buttonStyle(TransToolsActionButtonStyle(prominent: showContext))
             }
+            .padding(14)
+            .transToolsLuxuryCard(emphasized: true, cornerRadius: 16)
+
             if showContext {
                 specialtyBar
                 suggestionBar
             }
             HStack(spacing: 16) {
                 languageActionBar
-                Label(model.domainSpecialty.title, systemImage: model.domainSpecialty.icon)
-                    .font(.callout).foregroundStyle(.secondary).lineLimit(1)
+                Spacer()
             }
             translationStudio
 
@@ -7969,7 +6605,7 @@ struct QuickTranslateView: View {
                         .foregroundStyle(.blue)
                     Text("Đang dùng bộ dịch nhanh Google Free (miễn phí). Nhập \(model.provider.displayName) API Key trong Cài đặt nếu bạn muốn nhận đầy đủ gợi ý và phong cách dịch AI chuẩn.")
                         .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.glassSecondary)
                     Spacer()
                 }
                 .padding(.horizontal, 14)
@@ -7978,11 +6614,12 @@ struct QuickTranslateView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
         }
-        .padding(24)
+        .padding(TransToolsLayout.page)
         .enableAppleTranslationSession(source: model.sourceLanguage, target: model.targetLanguage)
         .onAppear { adoptMiniTranslation() }
         .onChange(of: quickDraft.latest?.id) { _, _ in adoptMiniTranslation() }
-        .onChange(of: model.selectedDashboardTab) { _, tab in if tab == 2 { adoptMiniTranslation() } }
+        // Opened expanded from the tool panel: take over the compact panel's last result.
+        .onAppear { adoptMiniTranslation() }
     }
 
     private func adoptMiniTranslation() {
@@ -8010,7 +6647,7 @@ struct QuickTranslateView: View {
                     }
                     Text("AI tự động tối ưu hóa ngữ cảnh và thuật ngữ theo từng lĩnh vực")
                         .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.glassSecondary)
                 }
 
                 Spacer()
@@ -8040,9 +6677,9 @@ struct QuickTranslateView: View {
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(.primary)
 
-                        Image(systemName: "chevron.up.chevron.down")
+                        Image(systemName: "chevron.down")
                             .font(.system(size: 9, weight: .bold))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.glassSecondary)
                     }
                     .padding(.horizontal, 12)
                     .frame(height: 34)
@@ -8116,51 +6753,10 @@ struct QuickTranslateView: View {
 
     private var languageActionBar: some View {
             // 3. Language Selector Bar (Nút chuyển đổi ngôn ngữ nằm ở phía trên ngang hàng ngôn ngữ) & Action Buttons
-            HStack(spacing: 10) {
-                // Ngôn ngữ nguồn
-                Menu {
-                    ForEach(AppLanguage.allCases) { lang in
-                        Button {
-                            model.sourceLanguage = lang
-                        } label: {
-                            HStack {
-                                Text("\(lang.flag) \(lang.displayName)")
-                                if model.sourceLanguage == lang {
-                                    Spacer()
-                                    Image(systemName: "checkmark")
-                                }
-                            }
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 6) {
-                        Text(model.sourceLanguage.shortName)
-                            .font(.system(size: 10, weight: .bold))
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 2)
-                            .background(Color.green.opacity(0.15))
-                            .foregroundStyle(.green)
-                            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+            HStack(spacing: 8) {
+                TransToolsMenuPicker(title: "Ngôn ngữ gốc", selection: $model.sourceLanguage,
+                                     options: AppLanguage.allCases, label: { "\($0.flag) \($0.displayName)" })
 
-                        Text("\(model.sourceLanguage.flag) \(model.sourceLanguage.displayName)")
-                            .font(.system(size: 12.5, weight: .semibold))
-
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 8, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(.horizontal, 10)
-                    .frame(height: 40)
-                    .background(Color(nsColor: .controlBackgroundColor))
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
-                    )
-                }
-                .buttonStyle(.plain)
-
-                // Nút Swap ⇄ (Nằm ngang hàng với 2 ngôn ngữ phía trên)
                 Button {
                     withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) {
                         model.swapLanguages()
@@ -8172,65 +6768,14 @@ struct QuickTranslateView: View {
                         }
                     }
                 } label: {
-                    ZStack {
-                        Circle()
-                            .fill(Color(nsColor: .controlBackgroundColor))
-                            .frame(width: 32, height: 32)
-                            .overlay(
-                                Circle()
-                                    .strokeBorder(TransToolsTheme.accent.opacity(0.25), lineWidth: 1)
-                            )
-
-                        Image(systemName: "arrow.left.arrow.right")
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundStyle(TransToolsTheme.accent)
-                    }
+                    Image(systemName: "arrow.left.arrow.right")
+                        .foregroundStyle(TransToolsTheme.accent)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(TransToolsActionButtonStyle())
                 .help("Đổi chiều ngôn ngữ & hoán đổi nội dung (⇄)")
 
-                // Ngôn ngữ đích
-                Menu {
-                    ForEach(AppLanguage.allCases) { lang in
-                        Button {
-                            model.targetLanguage = lang
-                        } label: {
-                            HStack {
-                                Text("\(lang.flag) \(lang.displayName)")
-                                if model.targetLanguage == lang {
-                                    Spacer()
-                                    Image(systemName: "checkmark")
-                                }
-                            }
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 6) {
-                        Text(model.targetLanguage.shortName)
-                            .font(.system(size: 10, weight: .bold))
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 2)
-                            .background(TransToolsTheme.accent.opacity(0.15))
-                            .foregroundStyle(.blue)
-                            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
-
-                        Text("\(model.targetLanguage.flag) \(model.targetLanguage.displayName)")
-                            .font(.system(size: 12.5, weight: .semibold))
-
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 8, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(.horizontal, 10)
-                    .frame(height: 40)
-                    .background(Color(nsColor: .controlBackgroundColor))
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
-                    )
-                }
-                .buttonStyle(.plain)
+                TransToolsMenuPicker(title: "Ngôn ngữ đích", selection: $model.targetLanguage,
+                                     options: AppLanguage.allCases, label: { "\($0.flag) \($0.displayName)" })
 
                 Spacer()
 
@@ -8241,63 +6786,28 @@ struct QuickTranslateView: View {
     private var translationActions: some View {
         HStack(spacing: 10) {
                 // Nút Sửa lỗi & Làm mượt theo ngôn ngữ chọn (Fix & Polish)
-                HStack(spacing: 0) {
+                TransToolsSplitButton(title: "Sửa ngữ pháp (\(model.sourceLanguage.shortName))", icon: "sparkles", busy: polishing) {
+                    polishLanguageNow(lang: model.sourceLanguage)
+                } menu: {
                     Button {
                         polishLanguageNow(lang: model.sourceLanguage)
                     } label: {
-                        HStack(spacing: 5) {
-                            if polishing {
-                                ProgressView()
-                                    .controlSize(.small)
-                            } else {
-                                Image(systemName: "sparkles")
-                                    .font(.system(size: 11, weight: .semibold))
-                            }
-                            Text("Sửa ngữ pháp (\(model.sourceLanguage.shortName))")
-                                .font(.system(size: 12, weight: .semibold))
-                        }
-                        .padding(.leading, 10)
-                        .padding(.trailing, 6)
-                        .frame(height: 40)
+                        Label("Sửa ngữ pháp theo \(model.sourceLanguage.displayName) (Nguồn)", systemImage: "checkmark")
                     }
-                    .buttonStyle(.plain)
-
-                    Menu {
-                        Button {
-                            polishLanguageNow(lang: model.sourceLanguage)
-                        } label: {
-                            Label("Sửa ngữ pháp theo \(model.sourceLanguage.displayName) (Nguồn)", systemImage: "checkmark")
-                        }
-                        Button {
-                            polishLanguageNow(lang: model.targetLanguage)
-                        } label: {
-                            Text("Sửa ngữ pháp theo \(model.targetLanguage.displayName) (Đích)")
-                        }
-                        Divider()
-                        ForEach(AppLanguage.allCases.filter { $0 != model.sourceLanguage && $0 != model.targetLanguage }) { lang in
-                            Button {
-                                polishLanguageNow(lang: lang)
-                            } label: {
-                                Text("\(lang.flag) \(lang.displayName)")
-                            }
-                        }
+                    Button {
+                        polishLanguageNow(lang: model.targetLanguage)
                     } label: {
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 8, weight: .bold))
-                            .frame(width: 28, height: 40)
+                        Text("Sửa ngữ pháp theo \(model.targetLanguage.displayName) (Đích)")
                     }
-                    .menuStyle(.borderlessButton)
-                    .menuIndicator(.hidden)
-                    .fixedSize()
+                    Divider()
+                    ForEach(AppLanguage.allCases.filter { $0 != model.sourceLanguage && $0 != model.targetLanguage }) { lang in
+                        Button {
+                            polishLanguageNow(lang: lang)
+                        } label: {
+                            Text("\(lang.flag) \(lang.displayName)")
+                        }
+                    }
                 }
-                .fixedSize(horizontal: true, vertical: false)
-                .foregroundStyle(TransToolsTheme.accent)
-                .background(TransToolsTheme.navy.opacity(0.12))
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(TransToolsTheme.navy.opacity(0.28), lineWidth: 1)
-                )
                 .disabled(input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || polishing || translating)
                 .help("Sửa ngữ pháp và chính tả theo \(model.sourceLanguage.displayName) (hoặc chọn ngôn ngữ khác)")
 
@@ -8340,7 +6850,7 @@ struct QuickTranslateView: View {
                     HStack {
                         Label("Văn bản gốc · \(model.sourceLanguage.shortName.uppercased())", systemImage: "square.and.pencil")
                             .font(.system(size: 11, weight: .bold))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.glassSecondary)
 
                         Spacer()
 
@@ -8352,7 +6862,7 @@ struct QuickTranslateView: View {
                             } label: {
                                 Image(systemName: "xmark.circle.fill")
                                     .font(.system(size: 13))
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(.glassSecondary)
                             }
                             .buttonStyle(.plain)
                             .help("Xóa văn bản")
@@ -8388,7 +6898,7 @@ struct QuickTranslateView: View {
                     HStack {
                         Text("\(input.count) ký tự")
                             .font(.system(size: 11))
-                            .foregroundStyle(.tertiary)
+                            .foregroundStyle(.glassTertiary)
 
                         Spacer()
 
@@ -8435,7 +6945,7 @@ struct QuickTranslateView: View {
                         } else {
                             Text("Bản dịch · \(model.targetLanguage.shortName.uppercased())")
                                 .font(.system(size: 11, weight: .bold))
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(.glassSecondary)
                         }
 
                         Spacer()
@@ -8491,7 +7001,7 @@ struct QuickTranslateView: View {
                             if output.isEmpty {
                                 Text(translating ? "Đang dịch câu của bạn theo chuyên ngành \(model.domainSpecialty.title)…" : (polishing ? "Đang sửa ngữ pháp theo \(polishedLanguage.displayName)…" : "Bản dịch sẽ hiện tại đây."))
                                     .font(.system(size: editorTextSize))
-                                    .foregroundStyle(.tertiary)
+                                    .foregroundStyle(.glassTertiary)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                             } else {
                                 primaryTranslation
@@ -8549,7 +7059,7 @@ struct QuickTranslateView: View {
                                                 VStack(alignment: .leading, spacing: 2) {
                                                     Text(alt.tone)
                                                         .font(.system(size: 10, weight: .bold))
-                                                        .foregroundStyle(.secondary)
+                                                        .foregroundStyle(.glassSecondary)
                                                     Text(alt.text)
                                                         .font(.system(size: 13, weight: .medium))
                                                         .foregroundStyle(.primary)
@@ -8597,14 +7107,16 @@ struct QuickTranslateView: View {
                                 .foregroundStyle(.red)
                                 .lineLimit(1)
                         } else {
-                            let engineInfo = model.provider == .apple
-                                ? "Translate • Trên thiết bị"
-                                : model.provider == .free || model.key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                                ? "Google Dịch • Miễn phí"
-                                : "\(model.provider.displayName) • \(model.modelName)"
+                            let engineInfo = AIRouter.isAnyModelReady
+                                ? AIRouter.activeDescription(for: .quick)
+                                : (model.provider == .apple ? "Translate • Trên thiết bị" : "Google Dịch • Miễn phí")
+                            // One line, like "N ký tự" opposite, so both footers share a baseline.
                             Text("\(engineInfo) • \(model.domainSpecialty.title)")
                                 .font(.system(size: 11))
-                                .foregroundStyle(.tertiary)
+                                .foregroundStyle(.glassTertiary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .help("\(engineInfo) • \(model.domainSpecialty.title)")
                         }
                         Spacer()
                     }
@@ -8612,31 +7124,55 @@ struct QuickTranslateView: View {
     private func translateNow() {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
+        translateTask?.cancel()
+        alternativesTask?.cancel()
         translating = true; error = ""; copied = false; lastActionWasPolish = false
         let domain = model.domainSpecialty
-        let currentProvider = model.provider
-        let currentModel = model.modelName
-        let currentKey = model.key.trimmingCharacters(in: .whitespacesAndNewlines)
+        let glossary = model.meetingGlossary
         let src = model.sourceLanguage
         let dst = model.targetLanguage
-        Task {
+        let preferInstant = (model.provider == .apple || model.provider == .free)
+        translateTask = Task {
             do {
-                let result = try await AITranslator.quickTranslateDetailed(
+                let primary = try await AITranslator.quickTranslateFast(
                     text,
                     from: src,
                     to: dst,
                     domain: domain,
-                    provider: currentProvider,
-                    model: currentModel,
-                    key: currentKey
-                )
-                output = result.primary
-                translationResult = result
+                    glossary: glossary,
+                    preferInstant: preferInstant
+                ) { partial in
+                    output = partial
+                    translationResult = QuickTranslationResult(primary: partial, alternatives: translationResult.alternatives)
+                }
+                guard !Task.isCancelled else { return }
+                output = primary
+                translationResult = QuickTranslationResult(primary: primary)
                 error = ""
+                translating = false
+
+                // Load optional Concise / Formal style variants in background without blocking the primary translation.
+                if !preferInstant && AIRouter.isAnyModelReady {
+                    alternativesTask = Task {
+                        let alts = await AITranslator.quickTranslateAlternatives(
+                            text,
+                            from: src,
+                            to: dst,
+                            domain: domain,
+                            glossary: glossary
+                        )
+                        guard !Task.isCancelled, !alts.isEmpty else { return }
+                        if output == primary {
+                            translationResult = QuickTranslationResult(primary: primary, alternatives: alts)
+                        }
+                    }
+                }
+            } catch is CancellationError {
+                return
             } catch {
                 self.error = error.localizedDescription
+                translating = false
             }
-            translating = false
         }
     }
 
@@ -8647,23 +7183,12 @@ struct QuickTranslateView: View {
         let targetLang = lang ?? model.sourceLanguage
         polishedLanguage = targetLang
         let domain = model.domainSpecialty
-        var currentProvider = model.provider
-        var currentModel = model.modelName
-        var currentKey = model.key.trimmingCharacters(in: .whitespacesAndNewlines)
-        if currentKey.isEmpty && !model.coPilotKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && model.coPilotProvider != .apple && model.coPilotProvider != .free {
-            currentProvider = model.coPilotProvider
-            currentModel = model.coPilotModel
-            currentKey = model.coPilotKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        }
         Task {
             do {
                 let polished = try await AITranslator.fixAndPolishLanguage(
                     text,
                     language: targetLang,
-                    domain: domain,
-                    provider: currentProvider,
-                    model: currentModel,
-                    key: currentKey
+                    domain: domain
                 )
                 output = polished
                 translationResult = QuickTranslationResult(primary: polished)
@@ -8683,10 +7208,6 @@ struct SettingsPopoverView: View {
     @Binding var isPresented: Bool
     @Environment(\.dismiss) private var dismiss
     @State private var selectedTab = 0
-    @State private var showCoPilotKey = false
-    @State private var savedNotice = false
-    @State private var editingKeyForProvider: AIProvider? = nil
-    @State private var tempKeyInput: String = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -8708,7 +7229,7 @@ struct SettingsPopoverView: View {
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .font(.system(size: 14))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.glassSecondary)
                 }
                 .buttonStyle(.plain)
                 .help("Đóng (Esc)")
@@ -8737,7 +7258,7 @@ struct SettingsPopoverView: View {
                         VStack(alignment: .leading, spacing: 6) {
                             Text("CHUYÊN NGÀNH DỊCH THUẬT & GỢI Ý")
                                 .font(.system(size: 10, weight: .bold))
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(.glassSecondary)
 
                             Menu {
                                 ForEach(DomainSpecialty.allCases) { domain in
@@ -8756,9 +7277,9 @@ struct SettingsPopoverView: View {
                                     Text(model.domainSpecialty.title)
                                         .font(.system(size: 12, weight: .medium))
                                     Spacer()
-                                    Image(systemName: "chevron.up.chevron.down")
+                                    Image(systemName: "chevron.down")
                                         .font(.system(size: 10))
-                                        .foregroundStyle(.secondary)
+                                        .foregroundStyle(.glassSecondary)
                                 }
                                 .padding(.horizontal, 10)
                                 .frame(height: 32)
@@ -8770,7 +7291,7 @@ struct SettingsPopoverView: View {
 
                             Text("Prompt chuyên sâu sẽ hướng dẫn AI dịch chính xác thuật ngữ (VD: Developer giữ PR, commit, deploy...; Business dùng văn phong họp chuẩn mực).")
                                 .font(.system(size: 10))
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(.glassSecondary)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
 
@@ -8780,7 +7301,7 @@ struct SettingsPopoverView: View {
                         VStack(alignment: .leading, spacing: 6) {
                             Text("BỘ DỊCH MIỄN PHÍ TÍCH HỢP")
                                 .font(.system(size: 10, weight: .bold))
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(.glassSecondary)
 
                             // Card 1: Translate (Default)
                             Button {
@@ -8806,7 +7327,7 @@ struct SettingsPopoverView: View {
                                         }
                                         Text("Miễn phí • Tích hợp trên máy • Tốc độ siêu tốc")
                                             .font(.system(size: 10))
-                                            .foregroundStyle(.secondary)
+                                            .foregroundStyle(.glassSecondary)
                                     }
                                     Spacer()
                                     Image(systemName: model.provider == .apple ? "checkmark.circle.fill" : "circle")
@@ -8826,7 +7347,7 @@ struct SettingsPopoverView: View {
                                 HStack(spacing: 12) {
                                     Image(systemName: "bolt.fill")
                                         .font(.system(size: 18))
-                                        .foregroundStyle(model.provider == .free ? Color.orange : .secondary)
+                                        .foregroundStyle(model.provider == .free ? Color.orange : .glassSecondary)
                                         .frame(width: 22)
 
                                     VStack(alignment: .leading, spacing: 2) {
@@ -8834,7 +7355,7 @@ struct SettingsPopoverView: View {
                                             .font(.system(size: 12, weight: .bold))
                                         Text("Miễn phí • Không cần thiết lập")
                                             .font(.system(size: 10))
-                                            .foregroundStyle(.secondary)
+                                            .foregroundStyle(.glassSecondary)
                                     }
                                     Spacer()
                                     Image(systemName: model.provider == .free ? "checkmark.circle.fill" : "circle")
@@ -8850,389 +7371,37 @@ struct SettingsPopoverView: View {
 
                         Divider()
 
-                        // 3. Động cơ dịch bằng AI Trợ lý (Mở khóa khi có Key)
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("DỊCH PHỤ ĐỀ BẰNG AI TRỢ LÝ (ÁP DỤNG PROMPT CHUYÊN NGÀNH)")
+                        // 3. Động cơ dịch bằng AI Trợ lý hợp nhất qua AIRouter
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("DỊCH PHỤ ĐỀ BẰNG AI TRỢ LÝ (AIRouter HỢP NHẤT)")
                                 .font(.system(size: 10, weight: .bold))
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(.glassSecondary)
 
-                            ForEach([AIProvider.gemini, .openai, .deepseek, .claude]) { p in
-                                let hasKey = model.hasKeyForProvider(p)
-                                let isSelected = (model.provider == p)
-                                let activeModelList = (model.provider == p && !model.availableModels.isEmpty) ? model.availableModels : p.defaultModels
+                            let routerActive = AIRouter.isAnyModelReady
+                            let useRouterEngine = (model.provider != .apple && model.provider != .free)
 
-                                VStack(alignment: .leading, spacing: 6) {
-                                    Button {
-                                        if hasKey {
-                                            model.setProvider(p)
-                                        } else {
-                                            tempKeyInput = ""
-                                            withAnimation(.easeInOut(duration: 0.2)) {
-                                                editingKeyForProvider = p
-                                            }
-                                        }
-                                    } label: {
-                                        HStack(spacing: 12) {
-                                            Image(systemName: p.icon)
-                                                .font(.system(size: 17))
-                                                .foregroundStyle(isSelected ? TransToolsTheme.accent : (hasKey ? .primary : .secondary))
-                                                .frame(width: 22)
-
-                                            VStack(alignment: .leading, spacing: 2) {
-                                                HStack(spacing: 6) {
-                                                    Text(p.displayName)
-                                                        .font(.system(size: 12, weight: .bold))
-
-                                                    if hasKey {
-                                                        Text("Đã có Key")
-                                                            .font(.system(size: 9, weight: .bold))
-                                                            .padding(.horizontal, 5)
-                                                            .padding(.vertical, 1)
-                                                            .background(Color.green.opacity(0.18))
-                                                            .foregroundStyle(.green)
-                                                            .clipShape(Capsule())
-
-                                                        Button {
-                                                            tempKeyInput = CredentialStore.read(for: p)
-                                                            withAnimation(.easeInOut(duration: 0.2)) {
-                                                                editingKeyForProvider = (editingKeyForProvider == p ? nil : p)
-                                                            }
-                                                        } label: {
-                                                            Text(editingKeyForProvider == p ? "Đóng" : "Đổi Key")
-                                                                .font(.system(size: 9.5, weight: .semibold))
-                                                                .foregroundStyle(TransToolsTheme.accent)
-                                                        }
-                                                        .buttonStyle(.plain)
-                                                    } else {
-                                                        Text("Chưa cài Key")
-                                                            .font(.system(size: 9, weight: .medium))
-                                                            .padding(.horizontal, 5)
-                                                            .padding(.vertical, 1)
-                                                            .background(Color.secondary.opacity(0.15))
-                                                            .foregroundStyle(.secondary)
-                                                            .clipShape(Capsule())
-                                                    }
-                                                }
-
-                                                let activeModelForP = isSelected ? model.modelName : (UserDefaults.standard.string(forKey: "AIModel_\(p.rawValue)") ?? p.defaultModel)
-                                                Text(hasKey ? "Áp dụng prompt \(model.domainSpecialty.shortName) • Model: \(activeModelForP)" : "Bấm để thêm API Key mở khóa trợ lý này")
-                                                    .font(.system(size: 10))
-                                                    .foregroundStyle(.secondary)
-                                            }
-
-                                            Spacer()
-
-                                            if hasKey {
-                                                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                                                    .foregroundStyle(isSelected ? TransToolsTheme.accent : Color.secondary.opacity(0.4))
-                                            } else {
-                                                Button {
-                                                    tempKeyInput = ""
-                                                    withAnimation(.easeInOut(duration: 0.2)) {
-                                                        editingKeyForProvider = p
-                                                    }
-                                                } label: {
-                                                    Text("Cài Key")
-                                                        .font(.system(size: 10, weight: .semibold))
-                                                        .foregroundStyle(TransToolsTheme.accent)
-                                                        .padding(.horizontal, 6)
-                                                        .padding(.vertical, 2)
-                                                        .background(TransToolsTheme.accent.opacity(0.12))
-                                                        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
-                                                }
-                                                .buttonStyle(.plain)
-                                            }
-                                        }
-                                        .padding(9)
-                                        .background(isSelected ? TransToolsTheme.accent.opacity(0.1) : Color(nsColor: .controlBackgroundColor))
-                                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(isSelected ? TransToolsTheme.accent : Color.primary.opacity(0.08), lineWidth: 1.2))
-                                    }
-                                    .buttonStyle(.plain)
-
-                                    // Inline Key Input Form if user clicked "Đổi Key" or "Cài Key"
-                                    if editingKeyForProvider == p {
-                                        VStack(alignment: .leading, spacing: 6) {
-                                            HStack {
-                                                Text("API Key cho \(p.displayName):")
-                                                    .font(.system(size: 10.5, weight: .bold))
-                                                    .foregroundStyle(.secondary)
-                                                Spacer()
-                                                if let url = URL(string: p.apiKeyURL), !p.apiKeyURL.isEmpty {
-                                                    Link("Lấy API Key ↗", destination: url)
-                                                        .font(.system(size: 10, weight: .medium))
-                                                        .foregroundStyle(TransToolsTheme.accent)
-                                                }
-                                            }
-
-                                            HStack(spacing: 6) {
-                                                SecureField("Dán API Key vào đây...", text: $tempKeyInput)
-                                                    .textFieldStyle(.roundedBorder)
-                                                    .font(.system(size: 11, design: .monospaced))
-
-                                                Button("Lưu Key") {
-                                                    model.saveKeyForProvider(tempKeyInput, for: p)
-                                                    withAnimation(.easeInOut(duration: 0.2)) {
-                                                        editingKeyForProvider = nil
-                                                    }
-                                                }
-                                                .buttonStyle(TransToolsActionButtonStyle(prominent: true))
-                                                .controlSize(.small)
-                                                .disabled(tempKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-
-                                                Button("Hủy") {
-                                                    withAnimation(.easeInOut(duration: 0.2)) {
-                                                        editingKeyForProvider = nil
-                                                    }
-                                                }
-                                                .buttonStyle(TransToolsActionButtonStyle())
-                                                .controlSize(.small)
-                                            }
-                                        }
-                                        .padding(10)
-                                        .background(Color(nsColor: .controlBackgroundColor))
-                                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(TransToolsTheme.accent.opacity(0.3), lineWidth: 1))
-                                        .padding(.leading, 34)
-                                    }
-
-                                    // Inline Model Picker & Chips for the selected provider
-                                    if isSelected && hasKey {
-                                        VStack(alignment: .leading, spacing: 6) {
-                                            HStack(spacing: 6) {
-                                                Text("Model phụ đề:")
-                                                    .font(.system(size: 10, weight: .semibold))
-                                                    .foregroundStyle(.secondary)
-
-                                                Menu {
-                                                    ForEach(activeModelList, id: \.self) { dm in
-                                                        Button {
-                                                            model.updateModelName(dm, for: p)
-                                                        } label: {
-                                                            HStack {
-                                                                Text(dm)
-                                                                if model.modelName == dm {
-                                                                    Spacer()
-                                                                    Image(systemName: "checkmark")
-                                                                }
-                                                            }
-                                                        }
-                                                    }
-                                                } label: {
-                                                    HStack(spacing: 4) {
-                                                        Text(model.modelName)
-                                                            .font(.system(size: 10.5, weight: .bold, design: .monospaced))
-                                                        Image(systemName: "chevron.up.chevron.down")
-                                                            .font(.system(size: 8))
-                                                            .foregroundStyle(.secondary)
-                                                    }
-                                                    .padding(.horizontal, 8)
-                                                    .padding(.vertical, 3)
-                                                    .background(Color(nsColor: .controlBackgroundColor))
-                                                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                                                    .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Color.primary.opacity(0.12), lineWidth: 1))
-                                                }
-                                                .menuStyle(.borderlessButton)
-
-                                                Button {
-                                                    Task { await model.fetchModels() }
-                                                } label: {
-                                                    HStack(spacing: 3) {
-                                                        if model.isFetchingModels {
-                                                            ProgressView().controlSize(.mini)
-                                                        } else {
-                                                            Image(systemName: "arrow.clockwise")
-                                                                .font(.system(size: 9))
-                                                        }
-                                                        Text(model.isFetchingModels ? "Đang tải..." : "Làm mới API")
-                                                            .font(.system(size: 9, weight: .semibold))
-                                                    }
-                                                    .padding(.horizontal, 6)
-                                                    .padding(.vertical, 3)
-                                                    .background(Color.primary.opacity(0.06))
-                                                    .clipShape(Capsule())
-                                                }
-                                                .buttonStyle(.plain)
-                                                .disabled(model.isFetchingModels)
-                                                .help("Tải danh sách model mới nhất từ API của \(p.displayName)")
-                                                Button(model.isTestingAI ? "Đang kiểm tra…" : "Kiểm tra kết nối") {
-                                                    Task { await model.testAIConnection() }
-                                                }.controlSize(.small).disabled(model.isTestingAI)
-                                                Spacer()
-                                            }
-
-                                            if !model.aiTestMessage.isEmpty {
-                                                Text(model.aiTestMessage).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                                            }
-                                            if !model.modelFetchMessage.isEmpty {
-                                                Text(model.modelFetchMessage).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                                            }
-                                            // Quick Model Chips
-                                            ScrollView(.horizontal, showsIndicators: false) {
-                                                HStack(spacing: 5) {
-                                                    ForEach(activeModelList, id: \.self) { dm in
-                                                        let isCurModel = (model.modelName == dm)
-                                                        Button {
-                                                            model.updateModelName(dm, for: p)
-                                                        } label: {
-                                                            HStack(spacing: 3) {
-                                                                if isCurModel {
-                                                                    Image(systemName: "checkmark")
-                                                                        .font(.system(size: 7, weight: .bold))
-                                                                }
-                                                                Text(dm)
-                                                                    .font(.system(size: 9.5, weight: isCurModel ? .bold : .medium, design: .monospaced))
-                                                            }
-                                                            .padding(.horizontal, 7)
-                                                            .padding(.vertical, 3)
-                                                            .background(isCurModel ? TransToolsTheme.accent.opacity(0.18) : Color(nsColor: .controlBackgroundColor))
-                                                            .foregroundStyle(isCurModel ? TransToolsTheme.accent : Color.secondary)
-                                                            .clipShape(Capsule())
-                                                            .overlay(Capsule().strokeBorder(isCurModel ? TransToolsTheme.accent.opacity(0.4) : Color.primary.opacity(0.08), lineWidth: 1))
-                                                        }
-                                                        .buttonStyle(.plain)
-                                                    }
-                                                }
-                                                .padding(.vertical, 1)
-                                            }
-                                        }
-                                        .padding(.leading, 34)
-                                        .padding(.vertical, 3)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    .padding(.trailing, 4)
-            } else if selectedTab == 1 {
-                // Tab 1: AI Co-Pilot for Smart Reply Suggestions
-                VStack(alignment: .leading, spacing: 14) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("TRỢ LÝ AI GỢI Ý CÂU TRẢ LỜI GIAO TIẾP")
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundStyle(.secondary)
-                        Text("Khi nghe đồng nghiệp nói, AI phân tích ý tứ và chuẩn bị sẵn 3 câu trả lời tiếng Anh (kèm sắc thái & nghĩa tiếng Việt). Phụ đề cuộc họp luôn dịch miễn phí ngay trên máy của bạn.")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                    }
-
-                    // Provider picker
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("Mô hình AI phân tích")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(.secondary)
-
-                        HStack(spacing: 8) {
-                            ForEach([AIProvider.gemini, .openai, .deepseek, .claude]) { p in
-                                Button {
-                                    model.setCoPilotProvider(p)
-                                } label: {
-                                    HStack(spacing: 6) {
-                                        Image(systemName: p.icon)
-                                            .font(.system(size: 11, weight: .semibold))
-                                        Text(p.shortName)
-                                            .font(.system(size: 11, weight: model.coPilotProvider == p ? .bold : .medium))
-                                    }
-                                    .frame(maxWidth: .infinity)
-                                    .frame(height: 32)
-                                    .background(model.coPilotProvider == p ? TransToolsTheme.accent.opacity(0.14) : Color(nsColor: .controlBackgroundColor))
-                                    .foregroundStyle(model.coPilotProvider == p ? TransToolsTheme.accent : Color.primary)
-                                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                            .strokeBorder(model.coPilotProvider == p ? TransToolsTheme.accent : Color.primary.opacity(0.08), lineWidth: model.coPilotProvider == p ? 1.5 : 1)
-                                    )
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                    }
-
-                    // Model Dropdown & Fetch
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            Text("Mô hình xử lý (Model)")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            if model.isFetchingCoPilotModels {
-                                HStack(spacing: 4) {
-                                    ProgressView().controlSize(.mini)
-                                    Text("Đang tải model từ API...")
-                                        .font(.system(size: 10))
-                                        .foregroundStyle(.secondary)
-                                }
-                            } else if !model.availableCoPilotModels.isEmpty {
-                                HStack(spacing: 4) {
-                                    Circle()
-                                        .fill(Color.green)
-                                        .frame(width: 5, height: 5)
-                                    Text("\(model.availableCoPilotModels.count) model khả dụng")
-                                        .font(.system(size: 10))
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                        }
-
-                        HStack(spacing: 8) {
-                            Menu {
-                                let allModels = model.availableCoPilotModels.isEmpty ? model.coPilotProvider.defaultModels : model.availableCoPilotModels
-                                let recommended = allModels.filter { isModelRecommended($0) }
-                                let others = allModels.filter { !isModelRecommended($0) }
-
-                                if !recommended.isEmpty {
-                                    Section("Mô hình khuyên dùng") {
-                                        ForEach(recommended, id: \.self) { m in
-                                            Button {
-                                                model.updateModelName(m, for: model.coPilotProvider)
-                                            } label: {
-                                                if model.coPilotModel == m {
-                                                    Label(m + " (Đang chọn)", systemImage: "checkmark")
-                                                } else {
-                                                    Label(m, systemImage: "sparkles")
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-
-                                if !others.isEmpty {
-                                    Section("Tất cả mô hình (\(others.count))") {
-                                        ForEach(others, id: \.self) { m in
-                                            Button {
-                                                model.updateModelName(m, for: model.coPilotProvider)
-                                            } label: {
-                                                if model.coPilotModel == m {
-                                                    Label(m + " (Đang chọn)", systemImage: "checkmark")
-                                                } else {
-                                                    Text(m)
-                                                }
-                                            }
-                                        }
-                                    }
+                            Button {
+                                if let ref = AIRouter.availability(for: .quick).model,
+                                   let legacy = AIProvider(rawValue: ref.connectionID) {
+                                    model.setProvider(legacy)
+                                } else {
+                                    model.setProvider(.onDevice)
                                 }
                             } label: {
-                                HStack(spacing: 10) {
-                                    // Icon badge
-                                    ZStack {
-                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                            .fill(TransToolsTheme.accent.opacity(0.14))
-                                            .frame(width: 32, height: 32)
-                                        Image(systemName: model.coPilotProvider.icon)
-                                            .font(.system(size: 14, weight: .semibold))
-                                            .foregroundStyle(TransToolsTheme.accent)
-                                    }
+                                HStack(spacing: 12) {
+                                    Image(systemName: "sparkles")
+                                        .font(.system(size: 18))
+                                        .foregroundStyle(useRouterEngine ? TransToolsTheme.accent : (routerActive ? Color.primary : Color.glassSecondary))
+                                        .frame(width: 22)
 
-                                    // Title and description
                                     VStack(alignment: .leading, spacing: 2) {
                                         HStack(spacing: 6) {
-                                            Text(model.coPilotModel.isEmpty ? "Chọn model..." : model.coPilotModel)
-                                                .font(.system(size: 12, weight: .bold, design: .monospaced))
-                                                .foregroundStyle(.primary)
-
-                                            if isModelRecommended(model.coPilotModel) {
-                                                Text("Khuyên dùng")
-                                                    .font(.system(size: 8, weight: .bold))
+                                            Text("Dịch ngữ cảnh bằng AI (\(AIRouter.activeDescription(for: .quick)))")
+                                                .font(.system(size: 12, weight: .bold))
+                                                .lineLimit(1)
+                                            if routerActive {
+                                                Text("Sẵn sàng")
+                                                    .font(.system(size: 9, weight: .bold))
                                                     .padding(.horizontal, 5)
                                                     .padding(.vertical, 1)
                                                     .background(Color.green.opacity(0.18))
@@ -9240,188 +7409,47 @@ struct SettingsPopoverView: View {
                                                     .clipShape(Capsule())
                                             }
                                         }
-
-                                        Text(modelSubtitle(for: model.coPilotModel))
+                                        Text("Áp dụng chuyên ngành \(model.domainSpecialty.shortName) • Dùng model được chọn ở tab AI Trợ lý")
                                             .font(.system(size: 10))
-                                            .foregroundStyle(.secondary)
-                                            .lineLimit(1)
+                                            .foregroundStyle(.glassSecondary)
                                     }
 
                                     Spacer()
 
-                                    // Chevron
-                                    ZStack {
-                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                            .fill(Color.primary.opacity(0.06))
-                                            .frame(width: 22, height: 22)
-                                        Image(systemName: "chevron.up.chevron.down")
-                                            .font(.system(size: 9, weight: .bold))
-                                            .foregroundStyle(.secondary)
-                                    }
+                                    Image(systemName: useRouterEngine ? "checkmark.circle.fill" : "circle")
+                                        .foregroundStyle(useRouterEngine ? TransToolsTheme.accent : Color.secondary.opacity(0.4))
                                 }
-                                .padding(.horizontal, 10)
-                                .frame(height: 44)
-                                .background(Color(nsColor: .controlBackgroundColor))
-                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                        .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
-                                )
-                            }
-                            .menuStyle(.borderlessButton)
-
-                            Button {
-                                Task { await model.fetchCoPilotModels() }
-                            } label: {
-                                ZStack {
-                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                        .fill(Color(nsColor: .controlBackgroundColor))
-                                        .frame(width: 44, height: 44)
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                                .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
-                                        )
-
-                                    if model.isFetchingCoPilotModels {
-                                        ProgressView().controlSize(.small)
-                                    } else {
-                                        VStack(spacing: 2) {
-                                            Image(systemName: "arrow.clockwise")
-                                                .font(.system(size: 12, weight: .semibold))
-                                                .foregroundStyle(TransToolsTheme.accent)
-                                            Text("Cập nhật")
-                                                .font(.system(size: 7, weight: .bold))
-                                                .foregroundStyle(.secondary)
-                                        }
-                                    }
-                                }
+                                .padding(9)
+                                .background(useRouterEngine ? TransToolsTheme.accent.opacity(0.1) : Color(nsColor: .controlBackgroundColor))
+                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(useRouterEngine ? TransToolsTheme.accent : Color.primary.opacity(0.08), lineWidth: 1.2))
                             }
                             .buttonStyle(.plain)
-                            .disabled(model.isFetchingCoPilotModels || model.coPilotKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                            .help(model.coPilotKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Vui lòng nhập API Key trước khi lấy model" : "Lấy danh sách model mới nhất từ API \(model.coPilotProvider.shortName)")
-                        }
-
-                        // Quick Model Suggestion Chips
-                        if !model.coPilotProvider.defaultModels.isEmpty {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text("Gợi ý chọn nhanh:")
-                                    .font(.system(size: 10))
-                                    .foregroundStyle(.secondary)
-
-                                ScrollView(.horizontal, showsIndicators: false) {
-                                    HStack(spacing: 6) {
-                                        ForEach(model.coPilotProvider.defaultModels, id: \.self) { dm in
-                                            let isSel = (model.coPilotModel == dm)
-                                            Button {
-                                                model.updateModelName(dm, for: model.coPilotProvider)
-                                            } label: {
-                                                HStack(spacing: 4) {
-                                                    if isSel {
-                                                        Image(systemName: "checkmark")
-                                                            .font(.system(size: 8, weight: .bold))
-                                                    }
-                                                    Text(dm)
-                                                        .font(.system(size: 10, weight: isSel ? .bold : .medium, design: .monospaced))
-                                                }
-                                                .padding(.horizontal, 8)
-                                                .padding(.vertical, 4)
-                                                .background(isSel ? TransToolsTheme.accent.opacity(0.18) : Color(nsColor: .controlBackgroundColor))
-                                                .foregroundStyle(isSel ? TransToolsTheme.accent : Color.secondary)
-                                                .clipShape(Capsule())
-                                                .overlay(
-                                                    Capsule()
-                                                        .strokeBorder(isSel ? TransToolsTheme.accent.opacity(0.4) : Color.primary.opacity(0.1), lineWidth: 1)
-                                                )
-                                            }
-                                            .buttonStyle(.plain)
-                                        }
-                                    }
-                                    .padding(.vertical, 1)
-                                }
-                            }
-                        }
-
-                        if !model.coPilotFetchMessage.isEmpty {
-                            let isErr = model.coPilotFetchMessage.contains("Lỗi") || model.coPilotFetchMessage.contains("Vui lòng")
-                            HStack(spacing: 6) {
-                                Image(systemName: isErr ? "exclamationmark.circle.fill" : "checkmark.circle.fill")
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(isErr ? Color.red : Color.green)
-                                Text(model.coPilotFetchMessage)
-                                    .font(.system(size: 10, weight: .medium))
-                                    .foregroundStyle(isErr ? Color.red : Color.green)
-                                Spacer()
-                            }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(isErr ? Color.red.opacity(0.08) : Color.green.opacity(0.08))
-                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                            .transition(.opacity)
-                        }
-                    }
-
-                    // API Key Field
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            Text("\(model.coPilotProvider.displayName) API Key")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            if let url = URL(string: model.coPilotProvider.apiKeyURL), !model.coPilotProvider.apiKeyURL.isEmpty {
-                                Link("Lấy API Key ↗", destination: url)
-                                    .font(.system(size: 10, weight: .medium))
-                                    .foregroundStyle(TransToolsTheme.accent)
-                            }
-                        }
-
-                        HStack(spacing: 8) {
-                            if showCoPilotKey {
-                                TextField("Nhập API Key...", text: $model.coPilotKey)
-                                    .textFieldStyle(.plain)
-                                    .font(.system(size: 12, design: .monospaced))
-                            } else {
-                                SecureField("Nhập API Key...", text: $model.coPilotKey)
-                                    .textFieldStyle(.plain)
-                                    .font(.system(size: 12, design: .monospaced))
-                            }
 
                             Button {
-                                showCoPilotKey.toggle()
+                                selectedTab = 1
                             } label: {
-                                Image(systemName: showCoPilotKey ? "eye.slash" : "eye")
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(.secondary)
+                                Label("Mở cấu hình Model & API Key (AIRouter)", systemImage: "slider.horizontal.3")
+                                    .font(.system(size: 11, weight: .semibold))
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(TransToolsActionButtonStyle())
+                            .controlSize(.small)
                         }
-                        .padding(.horizontal, 10)
-                        .frame(height: 34)
-                        .background(Color(nsColor: .controlBackgroundColor))
-                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.primary.opacity(0.12), lineWidth: 1))
+                    }
+                    .padding(.trailing, 4)
+            } else if selectedTab == 1 {
+                // Tab 1: Unified AIRouter Connections & Task Routing
+                VStack(alignment: .leading, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("TRUNG TÂM AI HỢP NHẤT (AIRouter)")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(.glassSecondary)
+                        Text("Một nơi duy nhất để cài Key, chọn Apple Intelligence, Ollama trên máy hoặc model theo từng tác vụ (Nhanh / Thông minh / Agent).")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.glassSecondary)
                     }
 
-                    // Save Button
-                    HStack {
-                        Spacer()
-                        Button {
-                            model.saveCoPilotSettings()
-                            withAnimation(.spring(response: 0.3)) {
-                                savedNotice = true
-                            }
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
-                                withAnimation { savedNotice = false }
-                            }
-                        } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: savedNotice ? "checkmark" : "square.and.arrow.down.fill")
-                                    .font(.system(size: 11, weight: .bold))
-                                Text(savedNotice ? "Đã lưu!" : "Lưu cấu hình")
-                                    .font(.system(size: 12, weight: .bold))
-                            }
-                        }
-                        .buttonStyle(TransToolsActionButtonStyle(prominent: true))
-                    }
+                    AIConnectionsSettingsView()
                 }
             } else if selectedTab == 2 {
                 // Tab 2: System, Permissions, Launch at Login & UI
@@ -9431,7 +7459,7 @@ struct SettingsPopoverView: View {
                         HStack {
                             Text("KHỞI ĐỘNG CÙNG MÁY MAC & QUYỀN HỆ THỐNG")
                                 .font(.system(size: 10, weight: .bold))
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(.glassSecondary)
                             Spacer()
                             Button {
                                 model.checkAllPermissions()
@@ -9464,7 +7492,7 @@ struct SettingsPopoverView: View {
                                         .font(.system(size: 12, weight: .semibold))
                                     Text("Tự động mở sẵn màn hình chính (Main Dashboard) khi đăng nhập vào máy tính.")
                                         .font(.system(size: 10.5))
-                                        .foregroundStyle(.secondary)
+                                        .foregroundStyle(.glassSecondary)
                                         .fixedSize(horizontal: false, vertical: true)
                                 }
 
@@ -9547,7 +7575,7 @@ struct SettingsPopoverView: View {
                     VStack(alignment: .leading, spacing: 10) {
                         Text("GIAO DIỆN & TRỢ LÝ CHIP CHIP")
                             .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.glassSecondary)
 
                         Toggle(isOn: Binding(
                             get: { model.isFloatingMascotVisible },
@@ -9592,7 +7620,7 @@ struct SettingsPopoverView: View {
                         VStack(alignment: .leading, spacing: 4) {
                             Text("Tạo hình \(MascotIdentity.name)")
                                 .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(.glassSecondary)
 
                             Label("Seedly 3D · Mascot mới", systemImage: "leaf.fill")
                                 .font(.system(size: 12, weight: .semibold))
@@ -9609,13 +7637,13 @@ struct SettingsPopoverView: View {
 
                             Spacer()
 
-                            Picker("", selection: $model.healthReminderMinutes) {
+                            TransToolsPickerMenu(title: "Nhắc nghỉ ngơi", selection: $model.healthReminderMinutes,
+                                                 current: model.healthReminderMinutes == 0 ? "Tắt" : "Mỗi \(model.healthReminderMinutes) phút") {
                                 Text("Mỗi 30 phút").tag(30)
                                 Text("Mỗi 45 phút (Khuyên dùng)").tag(45)
                                 Text("Mỗi 60 phút").tag(60)
                                 Text("Tắt nhắc nhở").tag(0)
                             }
-                            .frame(width: 175)
                         }
                     }
 
@@ -9625,7 +7653,7 @@ struct SettingsPopoverView: View {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("DỊCH NHANH TỪ VỰNG TOÀN HỆ THỐNG")
                             .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.glassSecondary)
 
                         HStack(spacing: 10) {
                             ZStack {
@@ -9650,19 +7678,19 @@ struct SettingsPopoverView: View {
                                         .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
                                     Text("hoặc")
                                         .font(.system(size: 10))
-                                        .foregroundStyle(.secondary)
+                                        .foregroundStyle(.glassSecondary)
                                     Text("Option + T")
                                         .font(.system(size: 10, weight: .bold, design: .rounded))
                                         .padding(.horizontal, 6)
                                         .padding(.vertical, 2)
                                         .background(Color.secondary.opacity(0.12))
-                                        .foregroundStyle(.secondary)
+                                        .foregroundStyle(.glassSecondary)
                                         .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
                                 }
 
                                 Text("Bôi đen chữ bất kỳ rồi bấm Option + D. \(MascotIdentity.name) sẽ hiện bóng thoại dịch nghĩa trên đầu và cho phép lưu vào Sổ từ vựng.")
                                     .font(.system(size: 10.5))
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(.glassSecondary)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
                         }
@@ -9705,7 +7733,7 @@ struct SettingsPopoverView: View {
                     .font(.system(size: 11, weight: .semibold))
                 Text(subtitle)
                     .font(.system(size: 9.5))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.glassSecondary)
                     .lineLimit(1)
             }
 
@@ -9761,7 +7789,7 @@ struct SettingsPopoverView: View {
 
     private func keyPlaceholder(for provider: AIProvider) -> String {
         switch provider {
-        case .apple, .free: return ""
+        case .apple, .free, .onDevice: return ""
         case .gemini: return "AIzaSy..."
         case .openai: return "sk-proj-..."
         case .deepseek: return "sk-..."
@@ -9847,14 +7875,14 @@ struct AboutAppPopoverView: View {
 
                     Text("Hiểu nhau dễ hơn. Học ngôn ngữ mỗi ngày.")
                         .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.glassSecondary)
                 }
                 Spacer()
             }
 
             Text("Trans Tools đồng hành cùng bạn trong cuộc họp, đọc văn bản và luyện ngoại ngữ. Nghe và xem bản dịch, lưu điều quan trọng, rồi tiếp tục học từ những cuộc trò chuyện hằng ngày.")
                 .font(.system(size: 12))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.glassSecondary)
                 .fixedSize(horizontal: false, vertical: true)
                 .lineSpacing(2)
 
@@ -9890,7 +7918,7 @@ struct AboutAppPopoverView: View {
                         }
                         Divider()
                         Text("Các file tải riêng trên máy không kèm trong bản phát hành. Nguồn và tác quyền thuộc đơn vị cung cấp; bản ghi chưa được giáo viên thẩm định độc lập trong TransTools.")
-                    }.font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                    }.font(.caption).foregroundStyle(.glassSecondary).textSelection(.enabled)
                 }.frame(maxHeight: 320).padding(.top, 8)
             }
 
@@ -9905,7 +7933,7 @@ struct AboutAppPopoverView: View {
 
                     Text("Tác giả:")
                         .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.glassSecondary)
 
                     Text("DuyNK-Tech")
                         .font(.system(size: 12, weight: .bold))
@@ -9922,7 +7950,7 @@ struct AboutAppPopoverView: View {
 
                     Text("Email:")
                         .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.glassSecondary)
 
                     Button {
                         if let url = URL(string: "mailto:khacduy90@gmail.com") {
@@ -9970,7 +7998,7 @@ struct AboutAppPopoverView: View {
 
                     Text("Git:")
                         .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.glassSecondary)
 
                     Button {
                         if let url = URL(string: "https://github.com/duynk-tech/TransTools") {
@@ -10001,7 +8029,7 @@ struct AboutAppPopoverView: View {
 
                     Text("Cập nhật:")
                         .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.glassSecondary)
 
                     Button {
                         isPresented = false
@@ -10035,7 +8063,7 @@ struct AboutAppPopoverView: View {
                 Label("Phụ đề nổi", systemImage: "pip.fill")
             }
             .font(.system(size: 10, weight: .medium))
-            .foregroundStyle(.secondary)
+            .foregroundStyle(.glassSecondary)
 
             Divider()
 
@@ -10063,7 +8091,7 @@ struct AboutAppPopoverView: View {
     private func aboutFeature(_ title: String, detail: String, icon: String) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Label(title, systemImage: icon).font(.system(size: 12, weight: .semibold)).foregroundStyle(TransToolsTheme.accent)
-            Text(detail).font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Text(detail).font(.system(size: 11)).foregroundStyle(.glassSecondary).fixedSize(horizontal: false, vertical: true)
         }.frame(maxWidth: .infinity, minHeight: 66, alignment: .topLeading).padding(12).transToolsPanel()
     }
 }
@@ -10072,31 +8100,51 @@ struct AboutAppPopoverView: View {
 
 @main struct TransToolsApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
-    @StateObject private var model = MeetingModel()
+    @StateObject private var model: MeetingModel
+
+    init() {
+        // Before anything reads data: a restore chosen last session replaces it now.
+        BackupService.applyPendingRestoreIfNeeded()
+        AppReopenPolicy.recordLaunch()
+        BackupService.shared.start()
+        // Older subtitle settings keep their values under the new keys (FR-015).
+        SubtitleDisplayPreferences.migrate()
+        // No window creates the model on screen any more (FR-022a): make it now and hand it to
+        // the delegate, which sets up the menu bar icon at launch.
+        let model = MeetingModel()
+        _model = StateObject(wrappedValue: model)
+        AppDelegate.launchModel = model
+    }
 
     var body: some Scene {
-        WindowGroup {
-            if ProcessInfo.processInfo.arguments.contains("--mascot-preview") {
-                MascotSpritePreviewView()
-            } else {
-            MainDashboardView(model: model)
-                .tint(TransToolsTheme.accent)
-                .background(WindowAccessor { window in
-                    model.attachMainWindow(window)
-                })
-                .onAppear {
-                    appDelegate.model = model
-                }
-            }
+        // A menu bar app: no WindowGroup. This scene is never shown (⌘, opens the app's own
+        // Settings window); it carries the menus shown while the Settings window is open.
+        Settings {
+            SettingsSceneRedirect()
         }
-        .defaultSize(width: 1160, height: 740)
-        .windowStyle(.hiddenTitleBar)
         .commands {
-            CommandGroup(replacing: .appInfo) {
-                Button("Giới thiệu Trans Tools") { model.showMainWindow(); model.showAboutSheet = true }
+            CommandGroup(replacing: .appSettings) {
+                Button("Cài đặt…") { PanelRouter.open(.settings()) }
+                    .keyboardShortcut(",", modifiers: .command)
             }
-            MascotSpriteCommands()
+            CommandGroup(replacing: .appInfo) {
+                Button("Giới thiệu Trans Tools") { model.showAboutSheet = true; PanelRouter.open(.settings()) }
+            }
             CommandMenu("Cuộc họp") {
+                // contracts/meeting-ui.md §4 (FR-022)
+                Button(model.running ? "Dừng cuộc họp" : "Bắt đầu cuộc họp") {
+                    Task { if model.running { await model.stop() } else { await model.start() } }
+                }
+                .keyboardShortcut("r", modifiers: [.command, .shift])
+                .disabled(model.busy)
+                Button(model.isOverlayVisible ? "Ẩn phụ đề nổi" : "Hiện phụ đề nổi") { model.toggleOverlay() }
+                    .keyboardShortcut("t", modifiers: [.command, .shift])
+                Button(model.meStreamEnabled ? "Tắt luồng micro (Tôi)" : "Bật luồng micro (Tôi)") { model.meStreamEnabled.toggle() }
+                    .keyboardShortcut("m", modifiers: [.command, .shift])
+                    .disabled(model.running || model.source == MeetingStreamConfig.microphoneSource)
+                Button(model.subtitlePinned ? "Bỏ ghim phụ đề" : "Ghim phụ đề") { model.subtitlePinned.toggle() }
+                    .keyboardShortcut("l", modifiers: [.command, .shift])
+                Divider()
                 Button("Mở trợ lý trong phụ đề") { model.showAssistantInSubtitles() }
                     .keyboardShortcut("u", modifiers: [.command, .shift])
                 Button("Mở bảng trợ giúp cuộc họp") { model.showMeetingAssistBoard() }
@@ -10123,11 +8171,49 @@ struct AboutAppPopoverView: View {
                     Task { await GlobalHotkeyManager.shared.triggerVietnameseToEnglish() }
                 }
             }
+            CommandMenu("Cửa sổ") {
+                Button("Bảng Cuộc họp") { PanelRouter.open(.meeting) }
+                Button("Bảng lệnh") { CommandPalettePanel.shared.toggle() }
+                    .keyboardShortcut("k", modifiers: .command)
+            }
         }
-        Window("Bộ chuyển động mascot", id: "mascot-sprites") {
-            MascotSpritePreviewView()
+    }
+}
+
+/// Placeholder for SwiftUI's Settings scene, which only carries the app's commands. SwiftUI
+/// presents it at launch because the app has no other primary window: it closes its own window
+/// at once, and hands over to the real Settings window only when opened after launch.
+private struct SettingsSceneRedirect: View {
+    var body: some View {
+        OwnWindowCloser {
+            if let launched = PanelRouter.launchedAt, Date().timeIntervalSince(launched) > 2 {
+                PanelRouter.open(.settings())
+            }
         }
-        .defaultSize(width: 980, height: 640)
+        .frame(width: 1, height: 1)
+    }
+}
+
+/// Closes the window that hosts it as soon as it is attached, then runs `then`.
+private struct OwnWindowCloser: NSViewRepresentable {
+    var then: () -> Void
+
+    func makeNSView(context: Context) -> NSView { Probe(then: then) }
+    func updateNSView(_ nsView: NSView, context: Context) {}
+
+    final class Probe: NSView {
+        let then: () -> Void
+        init(then: @escaping () -> Void) { self.then = then; super.init(frame: .zero) }
+        required init?(coder: NSCoder) { nil }
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard let window else { return }
+            window.alphaValue = 0
+            DispatchQueue.main.async { [then] in
+                window.close()
+                then()
+            }
+        }
     }
 }
 
@@ -10149,5 +8235,264 @@ private struct HoverGreetingMascotView: View {
             .onHover { hovered = $0 }
             .onDisappear { hovered = false }
             .accessibilityLabel("\(MascotIdentity.name)")
+    }
+}
+
+// MARK: - Meeting streams
+
+extension MeetingModel {
+    /// data-model.md `MeetingSession.streams`: both stream configs for a two-stream meeting;
+    /// nil for a single stream, whose source stays in the legacy `audioSource`.
+    var sessionStreams: [MeetingStreamConfig]? {
+        guard showsStreamLabels else { return nil }
+        return [MeetingStreamRole.partner, .me].compactMap { pipelines[$0]?.config }
+    }
+
+    /// A caption's own language pair: the Tôi stream translates the other way.
+    func languages(for row: Caption) -> (source: AppLanguage, target: AppLanguage) {
+        let reversed = row.streamRole == .me && primaryRole == .partner
+        let source = row.sourceLanguage.flatMap(AppLanguage.init(rawValue:)) ?? (reversed ? targetLanguage : sourceLanguage)
+        let target = row.targetLanguage.flatMap(AppLanguage.init(rawValue:)) ?? (reversed ? sourceLanguage : targetLanguage)
+        return (source, target)
+    }
+
+    /// Rows rendered while a meeting runs (FR-004, T030); the model keeps every row for review and export.
+    static let liveCaptionWindow = 200
+
+    /// The meeting list: recent rows only while running, all rows after stop. Rows judged to be
+    /// speaker echo on the microphone stream are hidden (FR-009b).
+    var visibleLiveCaptions: [Caption] {
+        let rows = running ? Array(captions.suffix(Self.liveCaptionWindow)) : captions
+        if !running && showsFilteredCaptions { return rows }
+        return MeetingStreamCoordinator.liveCaptions(rows)
+    }
+
+    /// Captions hidden as speaker echo in this meeting.
+    var filteredCaptionCount: Int { captions.reduce(0) { $0 + ($1.echoSuspected ? 1 : 0) } }
+
+    var readinessItems: [MeetingReadinessItem] {
+        MeetingReadiness.items(partnerSource: source, meEnabled: meStreamEnabled, source: sourceLanguage, target: targetLanguage,
+                               usesAppleTranslation: provider == .apple, facts: readinessFacts)
+    }
+
+    /// Re-reads permissions, on-device recognition and Apple language packs.
+    func refreshReadiness() async {
+        var facts = MeetingReadinessFacts.current(locales: [sourceLanguage.speechLocale, targetLanguage.speechLocale])
+        #if canImport(Translation)
+        if provider == .apple, #available(macOS 15.0, *) {
+            for (from, to) in [(sourceLanguage, targetLanguage), (targetLanguage, sourceLanguage)] {
+                if await AppleNativeTranslator.isInstalled(from: from, to: to) == false {
+                    facts.missingPacks.insert(MeetingReadinessFacts.packKey(from, to))
+                }
+            }
+        }
+        #endif
+        readinessFacts = facts
+    }
+
+    /// Headphone hint: both streams on and sound plays through speakers (contracts/meeting-ui.md §1).
+    var showsHeadphoneHint: Bool {
+        meStreamEnabled && source != MeetingStreamConfig.microphoneSource && (AudioOutputRoute.isSpeaker() ?? true)
+    }
+
+    struct StreamStatus: Equatable {
+        let role: MeetingStreamRole
+        let state: MeetingStreamState
+        let providerName: String
+        let translatesOnDevice: Bool
+        let recognizesOnDevice: Bool
+        /// p50 translation delay of the 10 most recent captions.
+        let recentDelay: Double?
+    }
+
+    func streamStatus(_ role: MeetingStreamRole) -> StreamStatus? {
+        guard let pipeline = pipelines[role] else { return nil }
+        return StreamStatus(role: role, state: pipeline.state, providerName: subtitleEngineLabel,
+                            translatesOnDevice: provider == .apple || provider == .onDevice,
+                            recognizesOnDevice: pipeline.speech.recognizesOnDevice,
+                            recentDelay: pipeline.latencyTracker.translationDelaySummary(for: role, window: 10)?.p50)
+    }
+
+    /// Updates each stream's latency warning; call when captions change.
+    func updateLatencyWarnings() {
+        var next = latencyWarnings
+        for role in activeRoles {
+            var warning = next[role] ?? LatencyWarningState()
+            warning.update(p50: pipelines[role]?.latencyTracker.translationDelaySummary(for: role, window: 10)?.p50)
+            next[role] = warning
+        }
+        if next != latencyWarnings { latencyWarnings = next }
+    }
+}
+
+extension MeetingModel: MeetingStreamHost {
+    var isFinishingMeeting: Bool { finishingMeeting }
+    var meetingSessionToken: UUID { session }
+    var meetingStartedAt: Date { started }
+    var activeRecognitionTrace: MeetingRecognitionTrace? { recognitionTrace }
+    var translationSettings: MeetingTranslationSettings {
+        MeetingTranslationSettings(provider: provider, modelName: modelName, key: activeKey,
+                                   domain: domainSpecialty, glossary: meetingGlossary, entries: glossary)
+    }
+
+    /// Auto-speak stays off while the Tôi microphone listens: its sound would be captured and
+    /// captioned again as the user's own speech.
+    private var allowsAutoSpeech: Bool { !activeRoles.contains(.me) }
+
+    /// Translations are read sentence by sentence as they appear (`LiveSpeechPlanner`);
+    /// reading the original, or a meeting without translation, still waits for each caption.
+    private var streamsTranslationSpeech: Bool {
+        subtitleMode != .originalOnly && TTSService.shared.autoTarget == .translation
+    }
+
+    func stream(_ pipeline: MeetingStreamPipeline, didFinalize row: Caption) {
+        // Reply suggestions answer the partner, never the user's own words.
+        if meetingSuggestionsEnabled, pipeline.role == .partner { generateSuggestions(for: row.original) }
+        guard allowsAutoSpeech else { return }
+        if streamsTranslationSpeech {
+            if pipeline.hasCurrentTranslation(for: row) {
+                speakTranslation(pipeline, id: row.id, source: row.original, translation: row.vietnamese, final: true)
+            }
+        } else {
+            TTSService.shared.enqueueAutoTTS(id: row.id, original: row.original,
+                translation: subtitleMode == .originalOnly ? "" : row.vietnamese,
+                sourceLang: pipeline.sourceLanguage, targetLang: pipeline.targetLanguage)
+        }
+    }
+
+    func stream(_ pipeline: MeetingStreamPipeline, didTranslate rowID: UUID, source: String, translation: String) {
+        updateLatencyWarnings()
+        guard allowsAutoSpeech else { return }
+        if streamsTranslationSpeech {
+            speakTranslation(pipeline, id: rowID, source: source, translation: translation, final: true)
+        } else {
+            TTSService.shared.enqueueAutoTTS(id: rowID, original: source, translation: translation,
+                sourceLang: pipeline.sourceLanguage, targetLang: pipeline.targetLanguage)
+        }
+    }
+
+    func stream(_ pipeline: MeetingStreamPipeline, didShowLiveTranslation rowID: UUID, source: String, translation: String) {
+        guard allowsAutoSpeech, streamsTranslationSpeech else { return }
+        speakTranslation(pipeline, id: rowID, source: source, translation: translation, final: false)
+    }
+
+    private func speakTranslation(_ pipeline: MeetingStreamPipeline, id: UUID, source: String, translation: String, final: Bool) {
+        let tts = TTSService.shared
+        guard tts.isAutoTTSEnabled else { return }
+        let sentences = liveSpeech.sentencesToSpeak(id: id, source: source, translation: translation, final: final)
+        tts.enqueueLiveSentences(sentences, id: id, language: pipeline.targetLanguage)
+    }
+
+    func stream(_ pipeline: MeetingStreamPipeline, didFail error: Error) {
+        // An error in one stream never stops the other (contracts/stream-pipeline.md).
+        if pipeline.role != primaryRole, activeRoles.contains(pipeline.role) {
+            blockSecondaryStream(pipeline, reason: .recognitionFailed, error: error)
+            return
+        }
+        Task { await self.fail(error) }
+    }
+
+    /// Asks once per locale before meeting audio may go to Apple's speech servers.
+    func startRecognitionAskingForServerConsent(_ pipeline: MeetingStreamPipeline) throws {
+        do {
+            try pipeline.startRecognition()
+        } catch let error as LiveSpeech.ServerRecognitionNeedsConsent {
+            let alert = NSAlert()
+            alert.messageText = "Nhận diện \(pipeline.sourceLanguage.displayName) không chạy được trên máy"
+            alert.informativeText = "Để có phụ đề, âm thanh của luồng \(pipeline.role.label) sẽ được gửi tới máy chủ nhận diện giọng nói của Apple. Trans Tools không lưu âm thanh. Bạn có thể đổi ngôn ngữ hoặc bật nhận diện trên máy trong Cài đặt hệ thống → Bàn phím → Đọc chính tả."
+            alert.addButton(withTitle: "Cho phép gửi tới Apple")
+            alert.addButton(withTitle: "Hủy")
+            guard alert.runModal() == .alertFirstButtonReturn else { throw error }
+            MeetingServerRecognitionConsent.grant(for: error.localeIdentifier)
+            pipeline.apply(.start)
+            try pipeline.startRecognition()
+        }
+    }
+
+    func streamDidReceiveAudio(_ pipeline: MeetingStreamPipeline, at date: Date) {
+        noteAudioArrival(date)
+    }
+
+    func audioActivity(of role: MeetingStreamRole, from start: Double, to end: Double) -> [AudioActivitySample]? {
+        guard running, activeRoles.contains(role), let pipeline = pipelines[role], pipeline.state.isCapturing else { return nil }
+        return pipeline.activity(from: start, to: end)
+    }
+
+    /// The Tôi stream failed to start: block only that stream, the partner keeps running (T041).
+    func blockSecondaryStream(_ pipeline: MeetingStreamPipeline, reason: MeetingStreamIssue.Reason, error: Error) {
+        let action: MeetingStreamIssue.Action = error is LiveSpeech.ServerRecognitionNeedsConsent ? .allowServerRecognition : .retry
+        let issue = MeetingStreamIssue(reason: error is LiveSpeech.ServerRecognitionNeedsConsent ? .serverRecognitionNeedsConsent : reason,
+                                       action: action, detail: error.localizedDescription)
+        pipeline.apply(.fail(issue, recoverable: false))
+        activeRoles.removeAll { $0 == pipeline.role }
+        pipeline.speech.stop()
+        Task { await pipeline.capture.stop() }
+        warning = issue.formatted(role: pipeline.role)
+        let perStream = MeetingStreamCoordinator.maxConcurrentTranslations(streamCount: activeRoles.count)
+        pipelines.values.forEach { $0.maxConcurrentTranslations = perStream }
+    }
+
+    /// Runs the action a stream issue offers. Only ever called from a button the user pressed.
+    func perform(_ action: MeetingStreamIssue.Action, for role: MeetingStreamRole) {
+        let issue = pipelines[role]?.state.issue
+        switch action {
+        case .openPrivacySettings:
+            switch issue?.reason {
+            case .screenCapturePermission: promptPermissionSettings(for: .screenCapture)
+            case .speechPermission: promptPermissionSettings(for: .speechRecognition)
+            default: promptPermissionSettings(for: .microphone)
+            }
+        case .installLanguagePack:
+            if let url = URL(string: "x-apple.systempreferences:com.apple.Localization-Settings.extension") {
+                NSWorkspace.shared.open(url)
+            }
+        case .allowServerRecognition, .retry:
+            Task { await retryStream(role) }
+        case .switchToOnDevice:
+            setProvider(.apple)
+        case .openAISettings:
+            PanelRouter.open(.settings(section: SettingsSection.aiModels.rawValue))
+        }
+    }
+
+    /// Restarts a blocked Tôi stream during a meeting; the partner stream is untouched.
+    func retryStream(_ role: MeetingStreamRole) async {
+        guard running, role != primaryRole, !activeRoles.contains(role), let pipeline = pipelines[role] else { return }
+        if role == .me, AVCaptureDevice.authorizationStatus(for: .audio) != .authorized,
+           !(await AVCaptureDevice.requestAccess(for: .audio)) {
+            let issue = MeetingStreamIssue(reason: .microphonePermission, action: .openPrivacySettings)
+            pipeline.apply(.fail(issue, recoverable: false))
+            warning = issue.formatted(role: role)
+            return
+        }
+        pipeline.prepareForNewSession()
+        pipeline.voiceProcessing = activeRoles.contains(.partner)
+        activeRoles.append(role)
+        let perStream = MeetingStreamCoordinator.maxConcurrentTranslations(streamCount: activeRoles.count)
+        pipelines.values.forEach { $0.maxConcurrentTranslations = perStream }
+        do {
+            try startRecognitionAskingForServerConsent(pipeline)
+            try await pipeline.startCapture()
+            warning = ""
+        } catch {
+            blockSecondaryStream(pipeline, reason: .recognitionFailed, error: error)
+        }
+    }
+
+    /// research.md R4: the Tôi stream needs the reverse Apple pack; say how to install it if missing.
+    func checkReverseLanguagePack() {
+        guard provider == .apple, let mePipeline = pipelines[.me] else { return }
+        let source = mePipeline.sourceLanguage, target = mePipeline.targetLanguage, token = meetingSessionToken
+        Task { [weak self] in
+            #if canImport(Translation)
+            guard #available(macOS 15.0, *) else { return }
+            let installed = await AppleNativeTranslator.isInstalled(from: source, to: target)
+            guard installed == false, let self, self.running, self.meetingSessionToken == token else { return }
+            let issue = MeetingStreamIssue(reason: .languagePackMissing, action: .installLanguagePack,
+                detail: "\(source.displayName) → \(target.displayName)")
+            mePipeline.apply(.fail(issue, recoverable: true))
+            self.warning = issue.formatted(role: .me)
+            #endif
+        }
     }
 }

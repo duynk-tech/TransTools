@@ -1,5 +1,6 @@
 .build/
 build/
+build.noindex/
 .DS_Store
 */.DS_Store
 **/.DS_Store
@@ -18,3 +19,16 @@ node_modules/
 windows/build/
 windows/**/bin/
 windows/**/obj/
+
+windows/TransTools/Resources/SpeechNative/*.dll
+
+windows/native-build/
+windows/test-models/
+windows/test-results/
+windows/probe-build/
+
+# Python caches and editor files
+__pycache__/
+*.pyc
+*.swp
+.idea/

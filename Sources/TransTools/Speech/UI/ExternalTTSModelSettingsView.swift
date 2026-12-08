@@ -1,26 +1,34 @@
+import SharedCore
 import SwiftUI
 import AppKit
 
 struct ExternalTTSModelSettingsView: View {
+    /// Models to list. The model catalog passes only Qwen: VieNeu already has a catalog card.
+    var models: [ExternalTTSModel] = ExternalTTSModel.allCases
+    /// True while another install or task must finish first. Never blocks cancelling this view's own install.
+    var blocked = false
     @ObservedObject private var manager = ExternalTTSModelManager.shared
     @ObservedObject private var router = TTSEngineRouter.shared
     @ObservedObject private var tts = TTSService.shared
     @State private var remove: ExternalTTSModel?
     @State private var removing = false
     @State private var message = ""
+    private var onlyQwen: Bool { models == [.qwen] }
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Mô hình theo ngôn ngữ").font(.headline)
-            Text("Supertonic là công cụ mặc định. Chỉ tải mô hình bổ sung khi cần; VieNeu dùng bộ xử lý native có sẵn, Qwen cần bộ xử lý riêng. Chỉ một mô hình được nạp khi đọc.")
-                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            ForEach(ExternalTTSModel.allCases) { model in
+            Text(onlyQwen ? "Mô hình bổ sung" : "Mô hình theo ngôn ngữ").font(.headline)
+            Text(onlyQwen
+                 ? "Qwen chạy bằng bộ xử lý riêng. Khi cài, app tải Python từ GitHub, thư viện từ PyPI và mô hình khoảng 2 GB từ Hugging Face, rồi đọc thử một câu. Chỉ một mô hình được nạp khi đọc."
+                 : "Supertonic là công cụ mặc định. Chỉ tải mô hình bổ sung khi cần; VieNeu dùng bộ xử lý native có sẵn, Qwen cần bộ xử lý riêng. Chỉ một mô hình được nạp khi đọc.")
+                .font(.caption).foregroundStyle(.glassSecondary).fixedSize(horizontal: false, vertical: true)
+            ForEach(models) { model in
                 VStack(alignment: .leading, spacing: 12) {
                     HStack(alignment: .top) {
                         VStack(alignment: .leading, spacing: 5) {
                             Text(model.title).font(.subheadline.bold())
-                            Text(model.detail).font(.caption).foregroundStyle(.secondary)
+                            Text(model.detail).font(.caption).foregroundStyle(.glassSecondary)
                             Text(model.isInstalled ? "Đã cài · audio đã qua kiểm thử" : (model == .vieneu ? "Chưa cài · chỉ tải dữ liệu mô hình" : "Chưa cài · tải dữ liệu và bộ xử lý khi cần"))
-                                .font(.caption).foregroundStyle(model.isInstalled ? TransToolsTheme.accent : .secondary)
+                                .font(.caption).foregroundStyle(model.isInstalled ? TransToolsTheme.accent : .glassSecondary)
                         }
                         Spacer()
                         Image(systemName: model.isInstalled ? "checkmark.circle.fill" : "arrow.down.circle")
@@ -44,20 +52,25 @@ struct ExternalTTSModelSettingsView: View {
                             Button("Tải & Cài") { manager.install(model) }
                                 .buttonStyle(TransToolsActionButtonStyle(prominent: true))
                                 .disabled(!model.availableOnDevice)
-                            if !model.availableOnDevice { Text("Qwen MLX cần chip Apple Silicon").font(.caption).foregroundStyle(.secondary) }
+                            if !model.availableOnDevice { Text("Qwen MLX cần chip Apple Silicon").font(.caption).foregroundStyle(.glassSecondary) }
                         }
-                    }.disabled(tts.isSpeaking || router.isProcessing || removing || (manager.installing != nil && manager.installing != model))
-                }.padding(16).transToolsPanel()
+                    }.disabled(tts.isSpeaking || router.isProcessing || removing || (manager.installing != nil && manager.installing != model)
+                               || (blocked && manager.installing != model))
+                }.padding(16).settingsGroupBox()
             }
-            if !manager.status.isEmpty { Text(manager.status).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
-            if !message.isEmpty { Text(message).font(.caption).foregroundStyle(.secondary) }
+            if let last = manager.lastModel, models.contains(last), !manager.status.isEmpty {
+                Text(manager.status).font(.caption).foregroundStyle(.glassSecondary).fixedSize(horizontal: false, vertical: true)
+            }
+            if !message.isEmpty { Text(message).font(.caption).foregroundStyle(.glassSecondary) }
             HStack(spacing: 16) {
-                Link("Nguồn VieNeu", destination: URL(string: "https://github.com/pnnbao97/VieNeu-TTS")!)
-                Link("Nguồn Qwen", destination: URL(string: "https://github.com/QwenLM/Qwen3-TTS")!)
-                Link("Bộ xử lý MLX Audio", destination: URL(string: "https://github.com/Blaizzy/mlx-audio")!)
+                if models.contains(.vieneu) { Link("Nguồn VieNeu", destination: URL(string: "https://github.com/pnnbao97/VieNeu-TTS")!) }
+                if models.contains(.qwen) {
+                    Link("Nguồn Qwen", destination: URL(string: "https://github.com/QwenLM/Qwen3-TTS")!)
+                    Link("Bộ xử lý MLX Audio", destination: URL(string: "https://github.com/Blaizzy/mlx-audio")!)
+                }
             }.font(.caption)
-            Text("Mã nguồn và mô hình VieNeu/Qwen dùng Apache 2.0; thông tin nguồn và giấy phép được giữ cùng mô hình. Quản lý dung lượng, SDK và nhật ký tải trong Lưu trữ & Dữ liệu.")
-                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Text("Mã nguồn và mô hình " + models.map { $0 == .vieneu ? "VieNeu" : "Qwen" }.joined(separator: "/") + " dùng Apache 2.0; thông tin nguồn và giấy phép được giữ cùng mô hình. Quản lý dung lượng, SDK và nhật ký tải trong Lưu trữ & Dữ liệu.")
+                .font(.caption).foregroundStyle(.glassSecondary).fixedSize(horizontal: false, vertical: true)
         }
         .confirmationDialog("Gỡ \(remove?.title ?? "mô hình")?", isPresented: Binding(get: { remove != nil }, set: { if !$0 { remove = nil } }), titleVisibility: .visible) {
             Button("Chuyển vào Thùng rác", role: .destructive) {

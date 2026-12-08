@@ -1,3 +1,4 @@
+import SharedCore
 import SwiftUI
 
 private struct LetterLesson: Identifiable {
@@ -116,7 +117,7 @@ struct AlphabetLearningView: View {
                                                 .foregroundStyle(isCurrentAudio ? TransToolsTheme.accent : .primary)
                                             Text(item.reading)
                                                 .font(.system(size: 11))
-                                                .foregroundStyle(.secondary)
+                                                .foregroundStyle(.glassSecondary)
                                                 .lineLimit(1)
                                         }
                                         .frame(maxWidth: .infinity)
@@ -137,10 +138,10 @@ struct AlphabetLearningView: View {
 
                             if manager.selectedLanguage == .english {
                                 Text("AudioLang · A–Z offline · bản ghi giữ tốc độ gốc; chưa phân loại giọng UK/US.")
-                                    .font(.caption).foregroundStyle(.secondary)
+                                    .font(.caption).foregroundStyle(.glassSecondary)
                             } else {
                                 Text("Phụ âm và nguyên âm Hangeul · nghe tại nguồn King Sejong khi chưa có bản ghi offline.")
-                                    .font(.caption).foregroundStyle(.secondary)
+                                    .font(.caption).foregroundStyle(.glassSecondary)
                             }
                         }
                         }
@@ -159,7 +160,7 @@ struct AlphabetLearningView: View {
                                         .font(.title3.bold())
                                     Text(manager.selectedLanguage == .english ? (isBritish ? "Phiên âm UK" : "Phiên âm US") : "Tiếng Hàn (King Sejong)")
                                         .font(.caption2)
-                                        .foregroundStyle(.secondary)
+                                        .foregroundStyle(.glassSecondary)
                                 }
 
                                 Spacer()

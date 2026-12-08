@@ -4,7 +4,8 @@ import Observation
 @Observable
 final class MascotIdentity {
     static let shared = MascotIdentity()
-    static let defaultName = "Chip Chip"
+    /// The chosen character's own name ("Chip Chip", "Sứa Kính"…) until the user renames it.
+    static var defaultName: String { MascotSpecies.current.defaultName }
     var customName: String {
         didSet {
             let cleaned = Self.clean(customName)

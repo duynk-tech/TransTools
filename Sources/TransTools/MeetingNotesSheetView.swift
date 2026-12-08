@@ -1,3 +1,4 @@
+import SharedCore
 import SwiftUI
 
 struct MeetingNotesSheetView: View {
@@ -21,24 +22,34 @@ struct MeetingNotesSheetView: View {
                     .buttonStyle(TransToolsActionButtonStyle())
                     .keyboardShortcut(.cancelAction)
             }
-            Text(session.title).font(.system(size: 13)).foregroundStyle(.secondary)
+            Text(session.title).font(.system(size: 13)).foregroundStyle(.glassSecondary)
                 .lineLimit(2)
-            HStack(spacing: 10) {
+            TransToolsFlowLayout(spacing: 8) {
                 Button {
                     generateNotes()
                 } label: {
                     Label(generating ? "Đang tạo…" : "Tạo ghi chú AI", systemImage: "sparkles")
                 }
                 .buttonStyle(TransToolsActionButtonStyle(prominent: true))
-                .disabled(generating || model.configuredAI == nil || session.captions.isEmpty)
+                .disabled(generating || !AIRouter.isAnyModelReady || session.captions.isEmpty)
                 if generating {
                     ProgressView().controlSize(.small)
                     Button("Hủy") { generationTask?.cancel(); generating = false }
                         .buttonStyle(TransToolsActionButtonStyle())
                 }
-                Spacer()
                 Button(editing ? "Xem Markdown" : "Chỉnh sửa") { editing.toggle() }
                     .buttonStyle(TransToolsActionButtonStyle())
+                Menu {
+                    ForEach(MeetingMinutesExporter.Format.allCases) { format in
+                        Button(format.title) { exportMinutes(format) }
+                    }
+                } label: {
+                    Label("Xuất biên bản", systemImage: "square.and.arrow.up")
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .disabled(session.captions.isEmpty)
+                .help("Xuất biên bản có tóm tắt, quyết định, việc cần làm và toàn văn song ngữ")
             }
             Group {
                 if editing {
@@ -49,7 +60,7 @@ struct MeetingNotesSheetView: View {
                     ScrollView {
                         if notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                             Text("Chưa có ghi chú. Bạn có thể tạo bằng AI hoặc tự viết.")
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(.glassSecondary)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         } else {
                             MeetingNotesMarkdownView(source: notes)
@@ -61,26 +72,35 @@ struct MeetingNotesSheetView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
             .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(TransToolsTheme.accent.opacity(0.3)))
-            if !message.isEmpty { Text(message).font(.system(size: 12)).foregroundStyle(.secondary) }
-            if model.configuredAI == nil {
-                Text("Thêm API key và chọn mô hình trong AI & Kết nối để tạo ghi chú.")
-                    .font(.system(size: 12)).foregroundStyle(.secondary)
+            if !message.isEmpty { Text(message).font(.system(size: 12)).foregroundStyle(.glassSecondary) }
+            if let reason = model.generativeAILockReason {
+                Label(reason, systemImage: "lock.fill")
+                    .font(.system(size: 12)).foregroundStyle(.glassSecondary)
             }
             Text(editing ? "Tự động lưu khi nhập · Hỗ trợ Markdown" : "AI tạo từ bản ghi và thêm vào cuối ghi chú hiện có. Hãy kiểm tra lại nội dung.")
-                .font(.system(size: 12)).foregroundStyle(.secondary)
+                .font(.system(size: 12)).foregroundStyle(.glassSecondary)
             if let error = model.storageError {
                 Text(error).font(.system(size: 12)).foregroundStyle(.red)
             }
         }
-        .padding(24)
-        .frame(width: 720, height: 560)
+        .padding(TransToolsLayout.page)
+        .transToolsSheetSize(width: 720, height: 560)
         .background(TransToolsTheme.background)
         .onChange(of: notes) { _, value in model.updateSessionNotes(id: session.id, notes: value) }
         .onDisappear { generationTask?.cancel() }
     }
 
+    private func exportMinutes(_ format: MeetingMinutesExporter.Format) {
+        var current = session
+        current.notes = notes
+        // Live insights belong to the recording they were made in.
+        let store = MeetingInsightsStore.shared
+        let insights = store.sessionID == session.id && !store.insights.isEmpty ? store.insights : nil
+        if let result = MeetingMinutesExporter.export(format, session: current, insights: insights) { message = result }
+    }
+
     private func generateNotes() {
-        guard !generating, let ai = model.configuredAI else { return }
+        guard !generating, AIRouter.availability(for: .smart).model != nil else { return }
         let transcript = session.captions.filter { !$0.original.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
             .map { "[\(MeetingModel.timestamp($0.start))] \($0.original)" }.joined(separator: "\n")
         guard !transcript.isEmpty else { message = "Bản ghi chưa có nội dung để tạo ghi chú."; return }
@@ -90,8 +110,7 @@ struct MeetingNotesSheetView: View {
         message = ""
         generationTask = Task { @MainActor in
             do {
-                let result = try await AITranslator.summarizeMeeting(transcript, domain: domain,
-                    provider: ai.provider, model: ai.model, key: ai.key)
+                let result = try await AITranslator.summarizeMeeting(transcript, domain: domain)
                 guard !Task.isCancelled else { return }
                 // Use the latest saved notes, including edits made while the request ran.
                 guard let latest = model.sessions.first(where: { $0.id == session.id }) else {

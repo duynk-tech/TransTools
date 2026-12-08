@@ -15,6 +15,7 @@ public final class TTSEngineRouter: ObservableObject {
 
     public func synthesizeAndPlay(text: String, language: String, context: ConversationContext? = nil,
                                   options: TTSOptions = .default, engine: LanguageVoiceEngine = .local, utteranceID: UUID = UUID(),
+                                  continuing: Bool = false,
                                   onComplete: (@Sendable () -> Void)? = nil) async throws -> TTSAudioResult {
         let token = UUID(); generation = token; isProcessing = true; startedAudio = false
         defer { if generation == token { isProcessing = false } }
@@ -39,9 +40,16 @@ public final class TTSEngineRouter: ObservableObject {
         try Task.checkCancellation()
         guard generation == token else { throw CancellationError() }
         let limit = engine.externalModel == nil ? 200 : 140
-        let chunks = LocalNaturalTTSEngine.segmentIntoChunks(text).flatMap { engine.externalModel == .vieneu && options.verifyBeforePlayback ? VieNeuReadingPolicy.chunks($0) : chunkTextForPlayback($0, limit: code == "zh" || code == "ja" || code == "ko" ? 90 : limit) }
+        let verified = engine.externalModel == .vieneu && options.verifyBeforePlayback
+        var chunks = LocalNaturalTTSEngine.segmentIntoChunks(text).flatMap { verified ? VieNeuReadingPolicy.chunks($0) : chunkTextForPlayback($0, limit: code == "zh" || code == "ja" || code == "ko" ? 90 : limit) }
         guard !chunks.isEmpty else { throw CancellationError() }
-        audioPlayer.stop()
+        // Nothing is playing yet: start with the first clause so audio begins sooner. The rest of
+        // the sentence is generated while that clause plays. A chained sentence needs no split.
+        if !continuing, !verified, !["zh", "ja", "ko"].contains(code) {
+            chunks.replaceSubrange(0...0, with: Self.splitLeadingClause(chunks[0]))
+        }
+        // `continuing`: the previous sentence is still playing; queue this one behind it.
+        if !continuing { audioPlayer.stop() }
         var last: TTSAudioResult?
         for (index, chunk) in chunks.enumerated() {
             try Task.checkCancellation()
@@ -131,6 +139,27 @@ public final class TTSEngineRouter: ObservableObject {
         guard bytes > 0 else { throw URLError(.cannotDecodeContentData) }
         try handle.seek(toOffset: 0); try handle.write(contentsOf: PCM16Wave.header(bytes: bytes, sampleRate: rate, channels: channels))
         success = true; return file
+    }
+    /// Splits a long sentence after its first clause (", ; :" followed by a space), when both
+    /// parts keep at least `minimumWords` words, so prosody stays phrase-sized on each side.
+    nonisolated static func splitLeadingClause(_ text: String, minimumWords: Int = 5) -> [String] {
+        let words = text.split(whereSeparator: { $0.isWhitespace })
+        guard words.count >= minimumWords * 2 else { return [text] }
+        var index = text.startIndex
+        while index < text.endIndex {
+            let char = text[index]
+            let next = text.index(after: index)
+            if ",;:".contains(char), next < text.endIndex, text[next].isWhitespace {
+                let head = text[..<next].trimmingCharacters(in: .whitespaces)
+                let tail = text[next...].trimmingCharacters(in: .whitespaces)
+                let headWords = head.split(whereSeparator: { $0.isWhitespace }).count
+                let tailWords = tail.split(whereSeparator: { $0.isWhitespace }).count
+                if headWords >= minimumWords, tailWords >= minimumWords { return [head, tail] }
+                if tailWords < minimumWords { break }
+            }
+            index = next
+        }
+        return [text]
     }
     /// Keep chunks small without cutting a word, URL, decimal or abbreviation.
     private func chunkTextForPlayback(_ text: String, limit: Int) -> [String] {

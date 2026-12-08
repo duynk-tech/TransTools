@@ -1,5 +1,6 @@
 import XCTest
 @testable import TransTools
+@testable import SharedCore
 
 final class MascotMiniToolsTests: XCTestCase {
     @MainActor func testSwitchingToolsRetainsIndependentDrafts() {

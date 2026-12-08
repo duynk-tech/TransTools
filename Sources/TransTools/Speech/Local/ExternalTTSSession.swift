@@ -20,7 +20,13 @@ final class ExternalTTSSession: @unchecked Sendable {
     init(resources: URL? = ExternalTTSModelManager.resources) {
         workerResources = resources
         let source = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .global(qos: .utility))
-        source.setEventHandler { [weak self] in self?.stop() }
+        source.setEventHandler { [weak self, weak source] in
+            // Reads keep the native model warm; memory pressure is what unloads it. While a
+            // meeting reads captions aloud, only critical pressure does.
+            guard OfflineVoiceResidency.shouldRelease(on: source?.data ?? .critical) else { return }
+            self?.stop()
+            Task { await VieNeuSession.shared.release() }
+        }
         source.resume(); memoryPressure = source
     }
     deinit { memoryPressure?.cancel() }
@@ -185,6 +191,17 @@ final class ExternalTTSSession: @unchecked Sendable {
         return work
     }
     private func failure(_ message: String) -> NSError { NSError(domain: "ExternalTTS", code: 1, userInfo: [NSLocalizedDescriptionKey: message]) }
+}
+
+/// Whether offline voices should stay loaded through memory-pressure warnings
+/// (while a meeting reads captions aloud). Critical pressure always unloads them.
+enum OfflineVoiceResidency {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var meetingReadAloud = false
+    static func setMeetingReadAloud(_ value: Bool) { lock.withLock { meetingReadAloud = value } }
+    static func shouldRelease(on event: DispatchSource.MemoryPressureEvent) -> Bool {
+        event.contains(.critical) || !lock.withLock { meetingReadAloud }
+    }
 }
 
 private final class TTSRequestCancellation: @unchecked Sendable {

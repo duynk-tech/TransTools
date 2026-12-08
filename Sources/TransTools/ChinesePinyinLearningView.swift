@@ -1,3 +1,4 @@
+import SharedCore
 import SwiftUI
 
 struct ChinesePinyinLearningView: View {
@@ -136,7 +137,7 @@ struct ChinesePinyinLearningView: View {
                             HStack {
                                 Text(group.name)
                                     .font(.system(size: 11, weight: .bold))
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(.glassSecondary)
                                 Spacer()
                                 Button {
                                     playGroup(group.items)
@@ -164,7 +165,7 @@ struct ChinesePinyinLearningView: View {
                                                 .foregroundStyle(isCurrentAudio ? TransToolsTheme.accent : .primary)
                                             Text(item.articulationType)
                                                 .font(.system(size: 9))
-                                                .foregroundStyle(.secondary)
+                                                .foregroundStyle(.glassSecondary)
                                                 .lineLimit(1)
                                         }
                                         .frame(maxWidth: .infinity)
@@ -202,7 +203,7 @@ struct ChinesePinyinLearningView: View {
                             .font(.title3.bold())
                         Text(selectedItem.articulationType)
                             .font(.caption2)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.glassSecondary)
                     }
 
                     Spacer()
@@ -226,7 +227,7 @@ struct ChinesePinyinLearningView: View {
                         .font(.caption.bold())
                     Text(selectedItem.articulationGuide)
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.glassSecondary)
                         .fixedSize(horizontal: false, vertical: true)
 
                     Divider().padding(.vertical, 2)
@@ -237,7 +238,7 @@ struct ChinesePinyinLearningView: View {
                                 .font(.subheadline.bold())
                             Text("Nghĩa: \(selectedItem.exampleMeaning)")
                                 .font(.caption)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(.glassSecondary)
                         }
                         Spacer()
                         Button {
@@ -330,7 +331,7 @@ struct ChinesePinyinLearningView: View {
 
                         Text("Nghe mẫu · Nhắc lại · Luyện viết")
                             .font(.system(size: 10))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.glassSecondary)
                     }
                     .controlSize(.small)
                 }
@@ -369,7 +370,7 @@ struct ChinesePinyinLearningView: View {
                             }
                             Text(tone.desc)
                                 .font(.caption)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(.glassSecondary)
                             Text("Ví dụ: \(tone.example)")
                                 .font(.caption.bold())
                                 .foregroundStyle(TransToolsTheme.accent)
@@ -391,7 +392,7 @@ struct ChinesePinyinLearningView: View {
                             .foregroundStyle(TransToolsTheme.accent)
                         Text(item.content)
                             .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.glassSecondary)
                         Text(item.example)
                             .font(.caption.monospaced())
                             .padding(6)
@@ -422,7 +423,7 @@ struct ChinesePinyinLearningView: View {
                                         .font(.title3.bold())
                                     Text("/\(item.pinyin)/")
                                         .font(.caption)
-                                        .foregroundStyle(.secondary)
+                                        .foregroundStyle(.glassSecondary)
                                 }
                                 Text("\(item.vi) (\(item.en))")
                                     .font(.caption)

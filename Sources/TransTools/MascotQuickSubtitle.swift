@@ -1,3 +1,4 @@
+import SharedCore
 import SwiftUI
 import Combine
 
@@ -13,6 +14,7 @@ import Combine
     var isVisible: Bool { panel?.isVisible == true }
 
     func showCompact() {
+        PopupPresentation.beginAction()
         guard let model else { return }
         model.miniTools.hide()
         manuallyOpened = true; dismissed = false
@@ -77,7 +79,8 @@ import Combine
 
     private func updateCaption(_ rows: [Caption]) {
         guard let model else { return }
-        guard let row = rows.last(where: { !$0.original.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else {
+        // Microphone captions judged to be speaker echo stay in the record only (FR-009b).
+        guard let row = rows.last(where: { !$0.echoSuspected && !$0.original.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else {
             content.caption = nil; content.translationPending = false; refresh(); return
         }
         if content.caption?.id != row.id { content.caption = row }
@@ -104,7 +107,7 @@ import Combine
                 && !model.hasCurrentTranslation(for: row)
         }
         if panel == nil {
-            let window = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 480, height: 126),
+            let window = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 480, height: MascotSubtitlePlacement.height),
                                  styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
             window.title = "Phụ đề nhanh trên mascot"
             window.identifier = NSUserInterfaceItemIdentifier("mascot-quick-subtitle")
@@ -145,8 +148,12 @@ struct MascotSubtitlePlacement {
     let arrowBelow: Bool
     let arrowX: CGFloat
 
+    /// Room for the header plus about two lines of original and two to three of translation,
+    /// so a long sentence is not cut off (the text also scrolls to its newest part).
+    static let height: CGFloat = 160
+
     static func resolve(mascotFrame: CGRect, headBounds: CGRect?, screen: CGRect) -> Self {
-        let width = min(480, max(240, screen.width - 16)), height: CGFloat = 126
+        let width = min(480, max(240, screen.width - 16)), height = Self.height
         let headX = mascotFrame.minX + (headBounds?.midX ?? mascotFrame.width / 2)
         let headY = headBounds.map { mascotFrame.maxY - $0.minY } ?? (mascotFrame.minY + 84)
         let feetY = headBounds.map { mascotFrame.maxY - $0.maxY } ?? mascotFrame.minY
@@ -182,51 +189,56 @@ private struct MascotQuickSubtitleView: View {
     let stop: () -> Void
     let hide: () -> Void
     @State private var hovered = false
-    private var ink: Color { Color(red: 0.12, green: 0.18, blue: 0.17) }
+    private static let bottomID = "quick-subtitle-bottom"
+    private var ink: Color { TransToolsSurface.glassText.color }
+    private var secondaryInk: Color { TransToolsSurface.glassSecondaryText.color }
     private let mintInk = TransToolsTheme.accent
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
-                Image(systemName: "captions.bubble")
-                    .font(.system(size: 14, weight: .semibold)).foregroundStyle(mintInk)
-                Text("Phụ đề nhanh").font(.system(size: 14, weight: .semibold)).foregroundStyle(ink)
-                Text(content.starting ? "Đang kết nối…" : (content.running ? "Đang nghe" : (content.caption == nil ? "Chưa bắt đầu" : "Đã dừng")))
-                    .font(.system(size: 10, weight: .medium)).foregroundStyle(mintInk.opacity(0.82))
+                FeatureIcon(symbol: "captions.bubble", color: .meeting, size: 20)
+                Text("Phụ đề nhanh").font(.system(size: 13, weight: .semibold)).foregroundStyle(ink)
+                HStack(spacing: 4) {
+                    if content.running { Circle().fill(TransToolsStatusColor.listening.color).frame(width: 6, height: 6) }
+                    Text(content.starting ? "Đang kết nối…" : (content.running ? "Đang nghe" : (content.caption == nil ? "Chưa bắt đầu" : "Đã dừng")))
+                }
+                .font(.system(size: 11)).foregroundStyle(secondaryInk)
                 Spacer()
                 HStack(spacing: 2) {
-                    Button(action: stop) { Image(systemName: content.running ? "stop.fill" : "play.fill").frame(width: 28, height: 28) }
+                    Button(action: stop) { Image(systemName: content.running ? "stop.fill" : "play.fill").frame(width: 26, height: 26) }
                         .buttonStyle(MiniToolHUDIconButtonStyle(light: true))
                         .disabled(content.starting)
                         .help(content.running ? "Dừng cuộc họp và lưu bản ghi" : "Bắt đầu cuộc họp")
-                    Button(action: open) { Image(systemName: "arrow.up.left.and.arrow.down.right").frame(width: 28, height: 28) }
+                    Button(action: open) { Image(systemName: "arrow.up.left.and.arrow.down.right").frame(width: 26, height: 26) }
                         .buttonStyle(MiniToolHUDIconButtonStyle(light: true)).help("Mở phụ đề đầy đủ")
-                    Button(action: hide) { Image(systemName: "xmark").frame(width: 28, height: 28) }
+                    Button(action: hide) { Image(systemName: "xmark").frame(width: 26, height: 26) }
                         .buttonStyle(MiniToolHUDIconButtonStyle(light: true, close: true))
                         .help("Ẩn thanh phụ đề trong phiên này").accessibilityLabel("Ẩn phụ đề nhanh")
                 }
             }
             .frame(height: 28)
-            .padding(.leading, 16).padding(.trailing, 16)
-            .padding(.top, 6).padding(.bottom, 8)
-            Divider().overlay(mintInk.opacity(0.20))
+            .padding(.leading, 14).padding(.trailing, 10)
+            .padding(.top, 8).padding(.bottom, 8)
+            PanelHairline()
             if let row = content.caption {
+                ScrollViewReader { proxy in
                 ScrollView(.vertical) {
                     VStack(alignment: .leading, spacing: 4) {
                         if content.mode != .translationOnly {
-                            Text(row.original).font(.system(size: content.mode == .bilingual ? 12 : 16, weight: .medium))
-                                .foregroundStyle(ink.opacity(content.mode == .bilingual ? 0.65 : 1))
+                            Text(row.original).font(.system(size: content.mode == .bilingual ? 13 : 15, weight: content.mode == .bilingual ? .regular : .semibold))
+                                .foregroundStyle(content.mode == .bilingual ? secondaryInk : ink)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         if content.mode != .originalOnly {
                             if row.vietnamese.isEmpty {
                                 Text(content.running ? "Đang dịch…" : "Chưa có bản dịch")
-                                    .font(.system(size: 16, weight: .semibold))
-                                    .foregroundStyle(mintInk.opacity(0.68))
+                                    .font(.system(size: 15, weight: .semibold))
+                                    .foregroundStyle(secondaryInk)
                             } else {
                                 HStack(alignment: .firstTextBaseline, spacing: 5) {
                                     Text(row.vietnamese)
-                                        .font(.system(size: 16, weight: .semibold))
-                                        .foregroundStyle(mintInk)
+                                        .font(.system(size: 15, weight: .semibold))
+                                        .foregroundStyle(ink)
                                         .fixedSize(horizontal: false, vertical: true)
                                     if content.translationPending {
                                         ProgressView().controlSize(.mini).scaleEffect(0.65)
@@ -237,25 +249,32 @@ private struct MascotQuickSubtitleView: View {
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 16).padding(.vertical, 8)
+                    .padding(.horizontal, 14).padding(.vertical, 8)
                     .contentShape(Rectangle()).onTapGesture(perform: open)
+                    Color.clear.frame(height: 1).id(Self.bottomID)
                 }
                 .scrollIndicators(.visible)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                // A long sentence keeps growing at its end: follow it so the newest words stay in view.
+                .onAppear { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
+                .onChange(of: row) { _, _ in
+                    DispatchQueue.main.async { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
+                }
+                }
             } else {
                 Text(content.starting ? "Đang kết nối nguồn âm thanh…" : (content.running ? "Đang chờ lời nói…" : "Bấm Bắt đầu để hiện phụ đề"))
-                    .font(.system(size: 12, weight: .medium)).foregroundStyle(ink.opacity(0.65))
+                    .font(.system(size: 13)).foregroundStyle(secondaryInk)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-                    .padding(.horizontal, 16).padding(.vertical, 9)
+                    .padding(.horizontal, 14).padding(.vertical, 9)
             }
         }
-        .background { MiniToolPanelBackground() }
-        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .environment(\.colorScheme, .light)
+        .background { GlassPanelBackground(cornerRadius: 16) }
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .buttonStyle(.plain)
-        .foregroundStyle(mintInk)
+        .foregroundStyle(ink, secondaryInk, TransToolsSurface.glassTertiaryText.color)
         .contentShape(Rectangle())
         .onHover { hovered = $0 }
+        .contextMenu { contextActions }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Phụ đề nhanh trên mascot")
         .enableAppleTranslationSession(
@@ -267,6 +286,30 @@ private struct MascotQuickSubtitleView: View {
             source: model.sourceLanguage,
             target: model.targetLanguage
         )
+    }
+}
+
+private extension MascotQuickSubtitleView {
+    /// Right-click: copy the current sentence without opening the full board.
+    @ViewBuilder var contextActions: some View {
+        if let row = content.caption {
+            if !row.vietnamese.isEmpty {
+                Button("Sao chép bản dịch") { Self.copy(row.vietnamese) }
+            }
+            Button("Sao chép câu gốc") { Self.copy(row.original) }
+            if !row.vietnamese.isEmpty {
+                Button("Sao chép cả hai") { Self.copy(row.original + "\n" + row.vietnamese) }
+            }
+            Divider()
+        }
+        Button("Mở phụ đề đầy đủ", action: open)
+        Button("Ẩn phụ đề nhanh", action: hide)
+    }
+
+    static func copy(_ text: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        PanelAnnouncer.announce("Đã chép")
     }
 }
 

@@ -1,0 +1,104 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>MacTools</string>
+<key>CFBundleIdentifier</key><string>local.mactools.mactools</string>
+<key>CFBundleName</key><string>MacTools</string>
+<key>CFBundleDisplayName</key><string>MacTools</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>NSHighResolutionCapable</key><true/>
+<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleShortVersionString</key><string>1.4.6</string>
+<key>LSMinimumSystemVersion</key><string>14.0</string>
+<key>LSUIElement</key><true/>
+<key>NSMicrophoneUsageDescription</key><string>Thu âm từ microphone khi bạn chọn thu lời thuyết minh quay màn hình.</string>
+<key>CFBundleIconFile</key><string>AppIcon</string>
+<key>NSScreenCaptureUsageDescription</key><string>MacTools cần quyền ghi màn hình để quay video và chụp vùng ảnh khi bạn chủ động bắt đầu.</string>
+<key>NSAppleEventsUsageDescription</key><string>MacTools cần quyền kết nối với Finder và System Events để lấy thư mục đang mở, tạo file mới, sao chép đường dẫn và bật/tắt Chế độ tối.</string>
+<key>NSServices</key>
+<array>
+    <dict>
+        <key>NSMenuItem</key>
+        <dict>
+            <key>default</key>
+            <string>MacTools: Thêm vào Khay thả (Drop Tray)</string>
+        </dict>
+        <key>NSMessage</key>
+        <string>openInDropTray</string>
+        <key>NSPortName</key>
+        <string>MacTools</string>
+        <key>NSSendFileTypes</key>
+        <array>
+            <string>public.item</string>
+        </array>
+        <key>NSSendTypes</key>
+        <array>
+            <string>public.file-url</string>
+        </array>
+    </dict>
+    <dict>
+        <key>NSMenuItem</key>
+        <dict>
+            <key>default</key>
+            <string>MacTools: Đổi tên hàng loạt (Batch Rename)</string>
+        </dict>
+        <key>NSMessage</key>
+        <string>openInBatchRename</string>
+        <key>NSPortName</key>
+        <string>MacTools</string>
+        <key>NSSendFileTypes</key>
+        <array>
+            <string>public.item</string>
+        </array>
+        <key>NSSendTypes</key>
+        <array>
+            <string>public.file-url</string>
+        </array>
+    </dict>
+    <dict>
+        <key>NSMenuItem</key>
+        <dict>
+            <key>default</key>
+            <string>MacTools: Xử lý Ảnh / PDF / Media</string>
+        </dict>
+        <key>NSMessage</key>
+        <string>openInMacTools</string>
+        <key>NSPortName</key>
+        <string>MacTools</string>
+        <key>NSSendFileTypes</key>
+        <array>
+            <string>public.item</string>
+        </array>
+        <key>NSSendTypes</key>
+        <array>
+            <string>public.file-url</string>
+        </array>
+    </dict>
+    <dict>
+        <key>NSMenuItem</key>
+        <dict>
+            <key>default</key>
+            <string>MacTools: Sao chép đường dẫn (Copy Path)</string>
+        </dict>
+        <key>NSMessage</key>
+        <string>copyFilePathsService</string>
+        <key>NSPortName</key>
+        <string>MacTools</string>
+        <key>NSSendFileTypes</key>
+        <array>
+            <string>public.item</string>
+        </array>
+        <key>NSSendTypes</key>
+        <array>
+            <string>public.file-url</string>
+        </array>
+    </dict>
+</array>
+<key>CFBundleURLTypes</key>
+<array>
+    <dict>
+        <key>CFBundleURLName</key><string>local.mactools.mactools</string>
+        <key>CFBundleURLSchemes</key><array><string>mactools</string></array>
+    </dict>
+</array>
+</dict></plist>

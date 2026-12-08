@@ -59,7 +59,7 @@ enum NotebookSearch {
     }
 
     struct Query {
-        private let terms: Set<String>
+        let terms: Set<String>
         init(_ text: String) {
             terms = Set(normalize(text).split(whereSeparator: { $0.isWhitespace }).map(String.init))
         }
@@ -78,9 +78,15 @@ enum NotebookSearch {
             }
             return false
         }
+
+        /// How many distinct terms appear somewhere in `fields`.
+        func matchCount(_ fields: [String]) -> Int {
+            let searchable = fields.map(NotebookSearch.normalize)
+            return terms.filter { term in searchable.contains { $0.contains(term) } }.count
+        }
     }
 
-    private static func normalize(_ text: String) -> String {
+    static func normalize(_ text: String) -> String {
         text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "vi_VN"))
             .replacingOccurrences(of: "đ", with: "d")
     }

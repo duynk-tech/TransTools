@@ -1,18 +1,19 @@
 # Hướng dẫn Build và Phát hành Trans Tools cho Windows (.exe)
 
-Trans Tools phiên bản Windows được xây dựng dựa trên nền tảng **.NET 9 + WPF (Windows Presentation Foundation)** và **Direct WASAPI Audio Loopback**, chuyển đổi toàn bộ tính năng cốt lõi từ phiên bản macOS sang môi trường Windows chuẩn native.
+Trans Tools phiên bản Windows được xây dựng dựa trên nền tảng **.NET 9 + WPF (Windows Presentation Foundation)** và **Direct WASAPI Audio Loopback**, triển khai riêng cho Windows. Bản này chưa tương đương đầy đủ với bản Mac; xem [báo cáo kiểm tra](code-review-2026-10-05.md) trước khi phát hành.
 
 ---
 
 ## 1. Kiến trúc hệ thống phiên bản Windows
 
-- **Giao diện người dùng (UI):** WPF + Modern Fluent Design, hỗ trợ đầy đủ chế độ nền tối (Dark mode) và hiệu ứng trong suốt (Acrylic/Mica).
+- **Giao diện người dùng (UI):** WPF, nền sáng và bảng màu mint thống nhất với bản macOS; cần kiểm tra bố cục trên màn hình Windows thực tế.
 - **Thu âm thanh cuộc họp (System Loopback):** Sử dụng `NAudio.Wasapi` để bắt luồng âm thanh trực tiếp từ loa/tai nghe máy tính (từ Zoom, Google Meet, YouTube, Teams...).
-- **Nhận diện giọng nói (STT):** Sử dụng `Whisper.net` chạy trực tiếp mô hình GGML Whisper đa ngôn ngữ ngoại tuyến trên CPU/GPU.
-- **Giọng đọc (TTS):** 
+- **Nhận diện giọng nói (STT):** Sử dụng `Whisper.net` chạy trực tiếp mô hình GGML Whisper đa ngôn ngữ ngoại tuyến trên CPU; gói hiện tại không kèm runtime GPU.
+- **Giọng đọc (TTS):**
+  - Supertonic 3 và VieNeu v3 Turbo (tiếng Việt) chạy ONNX native; tải mô hình khi cần, không cài Python.
   - Microsoft Edge TTS thông qua giao thức WebSocket (giọng Hoài My, Nam Minh, Jenny, Guy...).
   - Windows Media Speech Synthesizer tích hợp sẵn trong hệ điều hành.
-- **Dịch thuật & Trò chuyện:** Google Translate (nhanh, miễn phí) + Bộ gọi API LLM (OpenAI, Gemini, Claude, DeepSeek, Ollama).
+- **Dịch thuật & Trò chuyện:** Google Translate (nhanh, miễn phí) + Bộ gọi API LLM (OpenAI, Gemini, Claude, DeepSeek; model ID nhập trong Cài đặt).
 - **Cửa sổ nổi (Floating Windows):**
   - **Phụ đề nổi:** Cửa sổ không viền, nền mờ, luôn nổi trên cùng (`TopMost`), hỗ trợ kéo thả tự do.
   - **Mascot Chip Chip:** Thú cưng nổi trên màn hình với nền trong suốt, bong bóng thoại tương tác.
@@ -68,3 +69,21 @@ Nếu bạn mở project trên một máy chạy hệ điều hành Windows:
 3. Để tạo bộ cài đặt:
    - Mở Inno Setup ➔ Chọn file `windows/installer/installer.iss` ➔ Bấm **Compile** (hoặc chạy lệnh `iscc windows/installer/installer.iss`).
    - File bộ cài `TransTools-Setup.exe` sẽ xuất hiện trong thư mục `windows/build/`.
+
+## Kiểm tra tương đương macOS
+
+Trò chuyện có thu micro tối đa 60 giây, nhận diện local rồi cho kiểm tra trước khi gửi. Cuộc họp và luyện nói không thu chồng nhau. Chip Chip có nhắc nghỉ theo chu kỳ; phần cập nhật tải bộ cài Windows qua manifest HTTPS, kiểm tra kích thước và SHA-256 trước khi mở bộ cài.
+
+Build native phonemizer cần Rust trên máy build/CI, không cần Rust hoặc Python trên máy người dùng. Xem `scripts/build-native-phonemizer.ps1`. Không dùng ZIP preview cũ để đánh giá phần VieNeu mới.
+
+Build thành công không thay thế kiểm thử Windows 10/11. Dịch local trên Windows và hoạt cảnh mascot đầy đủ vẫn là các hạng mục cần hoàn thiện; xem [bảng đối chiếu](windows-parity-status.md).
+
+### Chưa có trên Windows (spec 001, 07/12/2026)
+
+Các thay đổi của [cuộc họp hai luồng Anh – Việt](realtime-en-vi-meeting.md) hiện chỉ có trên macOS:
+
+- **Hai luồng:** mỗi buổi họp trên Windows chỉ thu một nguồn, âm thanh hệ thống hoặc micro; chưa dịch song song hai chiều, chưa có nhãn người nói hay lọc tiếng vọng từ loa.
+- **Thuật ngữ:** Windows chưa có bảng thuật ngữ cuộc họp; dịch AI chỉ nhận chỉ dẫn chung "giữ đúng thuật ngữ chuyên ngành".
+- **Quy chuẩn giao diện:** màu trạng thái, cỡ chữ, 5 cỡ phụ đề, độ mờ nền và ẩn khỏi chia sẻ màn hình trong [bộ quy chuẩn](design/ui-guidelines.md) chưa áp dụng cho WPF.
+
+Bản ghi hai luồng từ Mac có trường `streamRole`/`echoSuspected` tùy chọn; chưa kiểm Sổ tay Windows đọc các bản ghi này.

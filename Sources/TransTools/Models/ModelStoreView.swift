@@ -1,3 +1,4 @@
+import SharedCore
 import SwiftUI
 
 struct ModelStoreView: View {
@@ -16,6 +17,17 @@ struct ModelStoreView: View {
             return item.descriptor.category.rawValue == filter
         }
     }
+    /// Qwen installs through its own runtime, so it has a card here instead of a catalog entry.
+    private var showsQwen: Bool {
+        let _ = external.revision
+        let qwen = ExternalTTSModel.qwen
+        switch filter {
+        case "tts": return true
+        case "recommended": return qwen.availableOnDevice
+        case "installed": return qwen.isInstalled
+        default: return false
+        }
+    }
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             ModelStoreTabs(selection: $page, options: [("models", "Mô hình"), ("voices", "Giọng của tôi")])
@@ -24,24 +36,23 @@ struct ModelStoreView: View {
     }
     private var catalog: some View {
         VStack(alignment: .leading, spacing: 18) {
-            HStack {
-                Label("Mô hình trên thiết bị", systemImage: "cpu").font(.headline)
-                Spacer()
+            TransToolsFlowLayout {
+                Text("Mô hình trên thiết bị").font(.system(size: 13, weight: .semibold))
                 Button { Task { await manager.updateCatalog() } } label: {
                     Label(manager.updatingCatalog ? "Đang cập nhật…" : "Cập nhật danh mục", systemImage: "arrow.triangle.2.circlepath")
                 }
-                .buttonStyle(TransToolsActionButtonStyle())
+                .buttonStyle(TransToolsActionButtonStyle(height: TransToolsControlSize.compact.height))
                 .disabled(manager.updatingCatalog || manager.inUse || manager.installing)
-                Button("Làm mới dung lượng") { Task { await manager.refresh() } }.buttonStyle(TransToolsActionButtonStyle())
+                Button("Làm mới dung lượng") { Task { await manager.refresh() } }.buttonStyle(TransToolsActionButtonStyle(height: TransToolsControlSize.compact.height))
             }
-            Text("Cài dữ liệu cần thiết, chọn giọng theo ngôn ngữ và quản lý dung lượng. Bộ xử lý native dùng chung trong ứng dụng.")
-                .font(.subheadline).foregroundStyle(.secondary)
+            Text("Cài dữ liệu cần thiết, chọn giọng theo ngôn ngữ và quản lý dung lượng. Các công cụ dùng chung dữ liệu đã cài trong ứng dụng.")
+                .font(.system(size: 11)).foregroundStyle(.secondary)
             if let packs = manager.registry?.packs {
                 ForEach(packs) { pack in
                     HStack {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(pack.name).font(.subheadline.bold())
-                            Text(pack.modelIDs.compactMap { manager.registry?.model($0)?.name }.joined(separator: " · ") + " · chỉ tải thành phần còn thiếu").font(.caption).foregroundStyle(.secondary)
+                            Text(pack.name).font(.system(size: 13))
+                            Text(pack.modelIDs.compactMap { manager.registry?.model($0)?.name }.joined(separator: " · ") + " · chỉ tải thành phần còn thiếu").font(.system(size: 11)).foregroundStyle(.secondary)
                         }
                         Spacer()
                         if manager.installingPack {
@@ -49,17 +60,17 @@ struct ModelStoreView: View {
                         } else {
                             Button(packInstalled(pack) ? "Đã cài" : "Cài gói") { requestInstall("pack:" + pack.id) }.buttonStyle(TransToolsActionButtonStyle()).disabled(packInstalled(pack) || manager.inUse || manager.installing)
                         }
-                    }.padding(14).transToolsPanel()
+                    }.padding(.horizontal, SettingsMetrics.rowInset).padding(.vertical, SettingsMetrics.rowVertical).settingsGroupBox()
                 }
             }
             ModelStoreTabs(selection: $filter, options: [("recommended", "Đề xuất"), ("tts", "TTS"), ("stt", "STT"), ("translation", "Dịch"), ("languageModel", "Ngôn ngữ"), ("installed", "Đã cài")])
-            if visible.isEmpty { Text("Chưa có mô hình đã tích hợp trong nhóm này.").foregroundStyle(.secondary).padding(18) }
+            if visible.isEmpty && !showsQwen { Text("Chưa có mô hình đã tích hợp trong nhóm này.").foregroundStyle(.glassSecondary).padding(18) }
             ForEach(visible) { item in
                 VStack(alignment: .leading, spacing: 12) {
                     HStack {
                         VStack(alignment: .leading, spacing: 5) {
-                            Text(item.descriptor.name).font(.headline)
-                            Text(item.descriptor.summary).font(.subheadline).foregroundStyle(.secondary)
+                            Text(item.descriptor.name).font(.system(size: 13, weight: .semibold))
+                            Text(item.descriptor.summary).font(.system(size: 11)).foregroundStyle(.secondary)
                         }
                         Spacer()
                         Text(item.state.title).font(.caption.bold()).foregroundStyle(TransToolsTheme.accent)
@@ -69,11 +80,11 @@ struct ModelStoreView: View {
                     HStack {
                         Text("Tải \(size(item.descriptor.downloadBytes))")
                         Text("Đã lưu \(size(item.installedBytes))")
-                    }.font(.caption).foregroundStyle(.secondary)
+                    }.font(.caption).foregroundStyle(.glassSecondary)
                     if case let .downloading(fraction) = item.state { ProgressView(value: fraction) }
-                    if item.state == .installing { Text(external.status).font(.caption).foregroundStyle(.secondary) }
+                    if item.state == .installing { Text(external.status).font(.caption).foregroundStyle(.glassSecondary) }
                     if case let .failed(reason) = item.state { Text(reason).font(.caption).foregroundStyle(.red) }
-                    if case let .incompatible(reason) = item.state { Text(reason).font(.caption).foregroundStyle(.secondary) }
+                    if case let .incompatible(reason) = item.state { Text(reason).font(.caption).foregroundStyle(.glassSecondary) }
                     HStack {
                         if item.state == .installed || item.state == .ready {
                             Button("Dùng cho \(language.uppercased())") { manager.setDefault(item.id, language: language) }
@@ -93,16 +104,18 @@ struct ModelStoreView: View {
                     }
                     DisclosureGroup {
                         Text("Engine: \(item.descriptor.engineID) · Phiên bản: \(item.descriptor.version)\nGiấy phép: \(item.descriptor.license)\n\(item.descriptor.capabilities.voiceCloning ? "Hỗ trợ hồ sơ giọng mẫu" : "Dùng giọng dựng sẵn")\n\(manager.hardware.appleSilicon ? "Apple Silicon" : "Intel") · CPU \(manager.hardware.logicalCPUs) luồng · RAM \(size(Int64(manager.hardware.ramBytes)))")
-                            .font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+                            .font(.caption).foregroundStyle(.glassSecondary).frame(maxWidth: .infinity, alignment: .leading)
                     } label: {
                         Text("Chi tiết").frame(maxWidth: .infinity, alignment: .leading)
                             .contentShape(Rectangle()).transToolsButtonCursor()
                     }
-                }.padding(18).transToolsPanel()
+                }.padding(16).settingsGroupBox()
             }
+            if showsQwen { ExternalTTSModelSettingsView(models: [.qwen], blocked: manager.inUse || manager.installing) }
             VStack(alignment: .leading, spacing: 12) {
-                Text("So sánh giọng đọc").font(.headline)
-                Picker("Ngôn ngữ", selection: $language) {
+                Text("So sánh giọng đọc").font(.system(size: 13, weight: .semibold))
+                TransToolsPickerMenu(title: "Ngôn ngữ", selection: $language,
+                                     current: ["en": "Tiếng Anh", "ja": "Tiếng Nhật", "ko": "Tiếng Hàn"][language] ?? "Tiếng Việt") {
                     Text("Tiếng Việt").tag("vi"); Text("Tiếng Anh").tag("en"); Text("Tiếng Nhật").tag("ja"); Text("Tiếng Hàn").tag("ko")
                 }
                 TextEditor(text: $text).frame(height: 70).padding(6).overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(TransToolsTheme.accent.opacity(0.3)))
@@ -114,9 +127,9 @@ struct ModelStoreView: View {
                     Button("Dừng") { manager.stopTesting() }.buttonStyle(TransToolsActionButtonStyle())
                 }
                 Text("Đo thời gian tạo audio và RTF thực tế; thử lần lượt để tránh nạp nhiều mô hình cùng lúc. Tối đa 600 ký tự.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }.padding(18).transToolsPanel()
-            if !manager.message.isEmpty { Text(manager.message).font(.callout).foregroundStyle(.secondary) }
+                    .font(.caption).foregroundStyle(.glassSecondary)
+            }.padding(18).settingsGroupBox()
+            if !manager.message.isEmpty { Text(manager.message).font(.callout).foregroundStyle(.glassSecondary) }
         }.sheet(isPresented: Binding(get: { licenseAction != nil }, set: { if !$0 { licenseAction = nil } })) {
             ModelLicenseView {
                 guard let action = licenseAction else { return }
@@ -154,15 +167,15 @@ private struct ModelLicenseView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             Label("Giấy phép Supertonic 3", systemImage: "doc.text").font(.title2.bold())
-            Text("Mô hình dùng Open RAIL-M. Đọc điều kiện sử dụng trước khi tải.").foregroundStyle(.secondary)
+            Text("Mô hình dùng Open RAIL-M. Đọc điều kiện sử dụng trước khi tải.").foregroundStyle(.glassSecondary)
             ScrollView { Text(license ?? "Không tìm thấy giấy phép. Cần cài lại app trước khi tải.").font(.system(size: 12)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
-                .padding(16).transToolsPanel()
+                .padding(16).settingsGroupBox()
             HStack {
                 Button("Để sau", action: cancel).buttonStyle(TransToolsActionButtonStyle())
                 Spacer()
                 Button("Đồng ý & Tải", action: accept).buttonStyle(TransToolsActionButtonStyle(prominent: true)).disabled(license == nil)
             }
-        }.padding(24).frame(width: 640, height: 550)
+        }.padding(TransToolsLayout.page).transToolsSheetSize(width: 640, height: 550)
     }
 }
 
@@ -170,17 +183,11 @@ private struct ModelStoreTabs: View {
     @Binding var selection: String
     let options: [(String, String)]
     var body: some View {
-        HStack(spacing: 0) {
-            ForEach(options, id: \.0) { option in
-                Button { selection = option.0 } label: {
-                    Text(option.1).font(.system(size: 13, weight: .semibold))
-                        .frame(maxWidth: .infinity).frame(height: 34)
-                        .foregroundStyle(selection == option.0 ? Color.white : TransToolsTheme.accent)
-                        .background(selection == option.0 ? TransToolsTheme.accent : Color.white)
-                        .contentShape(Rectangle())
-                }.buttonStyle(.plain)
-            }
-        }.clipShape(RoundedRectangle(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(TransToolsTheme.accent.opacity(0.3), lineWidth: 1))
+        Picker("", selection: $selection) {
+            ForEach(options, id: \.0) { option in Text(option.1).tag(option.0) }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .fixedSize()
     }
 }

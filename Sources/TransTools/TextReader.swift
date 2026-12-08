@@ -1,3 +1,4 @@
+import SharedCore
 import SwiftUI
 import AppKit
 import UniformTypeIdentifiers
@@ -50,87 +51,195 @@ struct TextReaderView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            HStack(spacing: 16) {
-                Picker("Ngôn ngữ đọc", selection: $language) {
-                    ForEach(AppLanguage.allCases) { value in
-                        Text("\(value.flag) \(value.displayName)").tag(value)
-                    }
-                }.controlSize(.large).frame(maxWidth: 340).disabled(exporting)
-                Spacer()
-                Button { showReadingLibrary = true } label: { Label("Thư viện truyện", systemImage: "books.vertical") }.buttonStyle(SettingsActionButtonStyle()).disabled(exporting || preparing)
-                Button { showVoiceSettings = true } label: {
-                    Label("Tùy chỉnh đọc", systemImage: "slider.horizontal.3")
-                }.buttonStyle(SettingsActionButtonStyle())
-            }
+        VStack(alignment: .leading, spacing: 14) {
             if let readingSource {
-                HStack { Text(readingSource.title).font(.subheadline.bold()); Spacer(); Link("Nguồn: \(readingSource.source)", destination: readingSource.page) }.font(.caption)
-            }
-            VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    Label("Văn bản cần đọc", systemImage: "text.alignleft").font(.headline)
+                HStack(spacing: 8) {
+                    Image(systemName: "book.closed.fill")
+                        .foregroundStyle(TransToolsTheme.accent)
+                    Text(readingSource.title)
+                        .font(.subheadline.bold())
                     Spacer()
-                    Button { stopOwnPlayback(); text = "" } label: { Label("Xóa", systemImage: "xmark") }
-                        .buttonStyle(.plain).disabled(trimmed.isEmpty || exporting)
+                    Link("Nguồn: \(readingSource.source) ↗", destination: readingSource.page)
+                        .font(.caption.weight(.semibold))
                 }
-                ZStack(alignment: .topLeading) {
-                    if text.isEmpty {
-                        Text("Nhập hoặc dán đoạn văn ở đây…\nChọn ngôn ngữ đúng với nội dung để nghe phát âm.")
-                            .foregroundStyle(.tertiary).padding(16)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .transToolsLuxuryCard(emphasized: false, cornerRadius: 11)
+            }
+
+            // Main Script Editor Studio Card (Single Compact Toolbar Header)
+            VStack(alignment: .leading, spacing: 12) {
+                TransToolsFlowLayout {
+                    TransToolsMenuPicker(title: "Chọn ngôn ngữ đọc văn bản", selection: $language,
+                                         options: AppLanguage.allCases, label: { "\($0.flag) \($0.displayName)" })
+                        .disabled(exporting)
+
+                    TransToolsStudioBadge(
+                        title: selectedEngine.isLocal ? "Giọng Offline" : "Giọng tự nhiên",
+                        icon: "sparkles",
+                        tint: TransToolsTheme.accent,
+                        size: .regular
+                    )
+                    .help("Chuyển văn bản dài thành giọng đọc truyền cảm, tùy chỉnh nhịp nghỉ và xuất file MP3 / WAV")
+
+                    TransToolsStudioBadge(
+                        title: String(format: "%.1f×", tts.speechRate / 0.44),
+                        icon: "gauge.with.dots.needle.50percent",
+                        tint: TransToolsTheme.navy,
+                        size: .regular
+                    )
+                    .help("Tốc độ đọc hiện tại")
+
+
+                    Button {
+                        if let clip = NSPasteboard.general.string(forType: .string), !clip.isEmpty {
+                            text = clip
+                        }
+                    } label: {
+                        Label("Dán", systemImage: "doc.on.clipboard")
                     }
-                    TextEditor(text: $text).font(.system(size: 17)).lineSpacing(7)
-                        .scrollContentBackground(.hidden).padding(10)
+                    .buttonStyle(TransToolsActionButtonStyle(height: 30))
+                    .disabled(exporting)
+                    .help("Dán văn bản vừa sao chép trong Clipboard vào khung đọc")
+
+                    Button {
+                        stopOwnPlayback()
+                        text = ""
+                    } label: {
+                        Image(systemName: "trash")
+                    }
+                    .buttonStyle(TransToolsActionButtonStyle(height: 30))
+                    .disabled(trimmed.isEmpty || exporting)
+                    .help("Xóa trắng nội dung văn bản")
+
+                    Button { showReadingLibrary = true } label: {
+                        Label("Kho truyện", systemImage: "books.vertical.fill")
+                    }
+                    .buttonStyle(TransToolsActionButtonStyle(height: 30))
+                    .disabled(exporting || preparing)
+                    .help("Mở thư viện truyện và bài đọc mẫu đa ngôn ngữ")
+
+                    Button { showVoiceSettings = true } label: {
+                        Label("Giọng đọc", systemImage: "slider.horizontal.3")
+                    }
+                    .buttonStyle(TransToolsActionButtonStyle(height: 30))
+                    .help("Tùy chỉnh giọng đọc, tốc độ và động cơ TTS")
+                }
+
+                ZStack(alignment: .topLeading) {
+                    RoundedRectangle(cornerRadius: 13, style: .continuous)
+                        .fill(Color(nsColor: .textBackgroundColor))
+                    if text.isEmpty {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Nhập hoặc dán đoạn văn bản, kịch bản video, bài báo hoặc tài liệu cần đọc tại đây…")
+                                .font(.system(size: 15, weight: .medium))
+                                .foregroundStyle(.glassSecondary)
+                            Text("Mẹo: Bạn có thể bấm 'Kho truyện' ở góc trên để nạp sẵn truyện ngắn tiếng Việt hoặc tiếng Anh để luyện nghe.")
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(.glassTertiary)
+                        }
+                        .padding(18)
+                    }
+                    TextEditor(text: $text)
+                        .font(.system(size: 16.5))
+                        .lineSpacing(7)
+                        .scrollContentBackground(.hidden)
+                        .padding(12)
                         .accessibilityLabel("Đoạn văn cần đọc thành audio")
                         .disabled(exporting)
-                }.frame(maxWidth: .infinity, minHeight: 220, maxHeight: .infinity).layoutPriority(1)
+                }
+                .frame(maxWidth: .infinity, minHeight: 220, maxHeight: .infinity)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 13, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+                )
+                .layoutPriority(1)
+
                 HStack {
-                    Text("\(trimmed.count)/5.000 ký tự")
-                        .foregroundStyle(trimmed.count > 5000 ? Color.red : Color.secondary)
+                    let wordCount = trimmed.isEmpty ? 0 : trimmed.split { $0.isWhitespace || $0.isNewline }.count
+                    Text("\(trimmed.count)/5.000 ký tự · \(wordCount) từ")
+                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(trimmed.count > 5000 ? Color.red : Color.glassSecondary)
                     Spacer()
-                    Text("Chọn truyện hoặc nhập nội dung của bạn").foregroundStyle(.secondary)
-                }.font(.caption)
+                    Text(exportInfo)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.glassSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
-            .padding(20).background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 18))
-            .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(Color.primary.opacity(0.08)))
-            HStack(spacing: 12) {
+            .padding(16)
+            .transToolsLuxuryCard(emphasized: false, cornerRadius: 16)
+
+            // Keep transport actions reachable at compact widths.
+            TransToolsFlowLayout(spacing: 8) {
                 Button {
                     readText()
                 } label: {
-                    Label(ownsPlayback ? "Đọc lại" : "Đọc văn bản", systemImage: "play.fill")
-                }.buttonStyle(TransToolsActionButtonStyle(prominent: true)).tint(TransToolsTheme.accent)
-                    .disabled(!canRead || exporting || preparing)
-                Button { stopOwnPlayback() } label: { Label("Dừng", systemImage: "stop.fill") }
-                    .buttonStyle(TransToolsActionButtonStyle()).disabled(!ownsPlayback && !preparing)
+                    Label(ownsPlayback ? "Đọc lại" : "Đọc", systemImage: "play.fill")
+                }
+                .buttonStyle(TransToolsActionButtonStyle(prominent: true, height: 40))
+                .tint(TransToolsTheme.accent)
+                .disabled(!canRead || exporting || preparing)
+
+                Button {
+                    stopOwnPlayback()
+                } label: {
+                    Label("Dừng", systemImage: "stop.fill")
+                }
+                .buttonStyle(TransToolsActionButtonStyle(height: 40))
+                .disabled(!ownsPlayback && !preparing)
+
                 Menu {
-                    Button("Lưu MP3") { exportAudio(mp3: true) }
+                    Button("Lưu file MP3 chất lượng cao") { exportAudio(mp3: true) }
                         .disabled(selectedEngine.isLocal && MP3AudioExporter.encoder == nil)
-                    if selectedEngine.isLocal { Button("Lưu WAV") { exportAudio(mp3: false) } }
+                    if selectedEngine.isLocal { Button("Lưu file WAV nguyên bản") { exportAudio(mp3: false) } }
                     if selectedEngine.isLocal && !mp3Installer.available {
                         Divider()
-                        Button("Cài bộ mã hóa MP3…") { mp3Installer.showSetup = true }
+                        Button("Cài bộ mã hóa MP3 (FFmpeg)…") { mp3Installer.showSetup = true }
                     }
-                } label: { Label("Lưu audio", systemImage: "arrow.down.to.line") }
-                    .buttonStyle(TransToolsActionButtonStyle()).disabled(!canRead || exporting || preparing || !exportSupported)
-                    .help(exportInfo)
+                } label: {
+                    Label("Xuất Audio", systemImage: "arrow.down.to.line.circle.fill")
+                }
+                .buttonStyle(TransToolsActionButtonStyle(height: 40))
+                .disabled(!canRead || exporting || preparing || !exportSupported)
+                .help(exportInfo)
+
                 if exporting {
                     ProgressView().controlSize(.small)
                     Button("Hủy") { exportTask?.cancel(); exporting = false; status = "Đã hủy tạo audio." }
-                        .buttonStyle(TransToolsActionButtonStyle())
+                        .buttonStyle(TransToolsActionButtonStyle(height: 36))
                 }
+
                 Spacer()
-            }.controlSize(.large)
-            if selectedEngine.isLocal && !mp3Installer.available {
-                HStack {
-                    Label(mp3Installer.installing ? "Đang cài bộ mã hóa MP3…" : "Lưu MP3 cần cài thêm bộ mã hóa.", systemImage: "waveform")
-                        .font(.caption).foregroundStyle(.secondary)
-                    Button(mp3Installer.installing ? "Xem trạng thái" : "Cài để lưu MP3") { mp3Installer.showSetup = true }
-                        .buttonStyle(TransToolsActionButtonStyle())
+
+                if preparing {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.small)
+                        Text("Đang chuẩn hóa số & ký hiệu…")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.glassSecondary)
+                    }
+                } else if !status.isEmpty {
+                    TransToolsStudioBadge(title: status, icon: "checkmark.circle.fill", tint: TransToolsTheme.accent)
+                } else if ownsPlayback, let message = tts.voiceStatus {
+                    TransToolsStudioBadge(title: message, icon: "speaker.wave.3.fill", tint: TransToolsTheme.accent)
                 }
             }
-            if preparing { ProgressView("Đang chuẩn hóa cách đọc…").controlSize(.small) }
-            if !status.isEmpty { Text(status).font(.callout).foregroundStyle(.secondary) }
-            if ownsPlayback, let message = tts.voiceStatus {
-                Text(message).font(.caption).foregroundStyle(.secondary)
+            .padding(12)
+            .transToolsLuxuryCard(emphasized: false, cornerRadius: 14)
+
+            if selectedEngine.isLocal && !mp3Installer.available {
+                HStack {
+                    Label(mp3Installer.installing ? "Đang cài bộ mã hóa MP3…" : "Lưu MP3 từ giọng Offline cần bộ mã hóa FFmpeg.", systemImage: "waveform")
+                        .font(.caption)
+                        .foregroundStyle(.glassSecondary)
+                    Spacer()
+                    Button(mp3Installer.installing ? "Xem tiến trình" : "Cài FFmpeg") { mp3Installer.showSetup = true }
+                        .buttonStyle(TransToolsActionButtonStyle(height: 28))
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .transToolsLuxuryCard(emphasized: false, cornerRadius: 10)
             }
         }
         .sheet(isPresented: $mp3Installer.showSetup) {
@@ -143,10 +252,10 @@ struct TextReaderView: View {
                 Text("FFmpeg giúp chuyển giọng Offline thành file MP3 ngay trên máy. Homebrew sẽ tải FFmpeg và các thành phần cần thiết; không gửi văn bản hoặc audio của bạn đi.")
                     .fixedSize(horizontal: false, vertical: true)
                 if MP3EncoderInstaller.homebrew == nil {
-                    Text("Máy chưa có Homebrew. Cài Homebrew từ trang chính thức trước, rồi quay lại đây.").foregroundStyle(.secondary)
+                    Text("Máy chưa có Homebrew. Cài Homebrew từ trang chính thức trước, rồi quay lại đây.").foregroundStyle(.glassSecondary)
                     Link("Mở trang cài Homebrew", destination: URL(string: "https://brew.sh")!)
                 }
-                if !mp3Installer.message.isEmpty { Text(mp3Installer.message).font(.callout).foregroundStyle(.secondary) }
+                if !mp3Installer.message.isEmpty { Text(mp3Installer.message).font(.callout).foregroundStyle(.glassSecondary) }
                 HStack {
                     if mp3Installer.installing { ProgressView().controlSize(.small) }
                     if MP3EncoderInstaller.homebrew != nil && !mp3Installer.available {
@@ -157,7 +266,7 @@ struct TextReaderView: View {
                         .buttonStyle(TransToolsActionButtonStyle()).disabled(mp3Installer.installing)
                     if mp3Installer.available { Label("Đã sẵn sàng", systemImage: "checkmark.circle.fill").foregroundStyle(TransToolsTheme.accent) }
                 }
-            }.padding(24).frame(width: 600)
+            }.padding(TransToolsLayout.page).transToolsSheetSize(width: 600)
         }
         .sheet(isPresented: $showReadingLibrary) {
             ReadingLibraryView { item, content in stopOwnPlayback(); language = item.language; text = content; readingSource = item; status = "Đã chọn \(item.title)." }
@@ -173,25 +282,24 @@ struct TextReaderView: View {
                 HStack { Text("Nghỉ giữa đoạn").frame(width: 150, alignment: .leading); Slider(value: $paragraphPause, in: 0...4, step: 0.1); Text(String(format: "%.1f s", paragraphPause)).monospacedDigit().frame(width: 52) }
             }.tint(TransToolsTheme.accent).disabled(preparing || exporting || ownsPlayback)
             Text("Khoảng nghỉ thêm sau nhịp tự nhiên của giọng. Nếu dấu chấm dừng lâu, giảm Nghỉ giữa câu về 0–0,1 giây.")
-                .font(.caption).foregroundStyle(.secondary)
-            Text("Thời gian nghỉ áp dụng khi nghe tại đây. File audio hiện dùng nhịp nghỉ của bộ giọng.").font(.caption).foregroundStyle(.secondary)
-            if model.configuredAI != nil {
+                .font(.caption).foregroundStyle(.glassSecondary)
+            Text("Thời gian nghỉ áp dụng khi nghe tại đây. File audio hiện dùng nhịp nghỉ của bộ giọng.").font(.caption).foregroundStyle(.glassSecondary)
+            if AIRouter.isAnyModelReady {
                 Toggle("Chuẩn hóa cách đọc bằng AI", isOn: $prepareNumericAI)
                     .toggleStyle(TrailingSettingsToggleStyle()).disabled(preparing || exporting)
                 Text("Chỉ chuẩn hóa số, giờ, ngày tháng, đơn vị, ký hiệu và cách đọc viết tắt. Văn bản gốc giữ nguyên; đoạn không rõ nghĩa được giữ nguyên. Nội dung được gửi tới AI đã cấu hình.")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.caption).foregroundStyle(.glassSecondary)
             }
-                        Text(exportInfo).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        Text(exportInfo).font(.caption).foregroundStyle(.glassSecondary).fixedSize(horizontal: false, vertical: true)
                         Divider()
                         DisclosureGroup("Chọn giọng & Phát âm") { SpeechSettingsView(language: language).padding(.top, 12) }
                     }.padding(1)
                 }
-            }.padding(24).frame(width: 640, height: 620)
+            }.padding(24).transToolsSheetSize(width: 640, height: 620)
         }
         .onChange(of: language) { _, _ in stopOwnPlayback() }
-        .onChange(of: model.selectedDashboardTab) { _, tab in
-            if tab != 6 { stopOwnPlayback(); exportTask?.cancel() }
-        }
+        // Closing or switching the tool panel removes this view: stop its own playback.
+        .onDisappear { stopOwnPlayback(); exportTask?.cancel() }
         .onAppear {
             mp3Installer.refresh()
             if !shortPauseMigrated {
@@ -209,8 +317,8 @@ struct TextReaderView: View {
     }
 
     @MainActor private func preparedText(_ snapshot: String, language: AppLanguage) async -> String {
-        guard prepareNumericAI, let ai = model.configuredAI else { return snapshot }
-        do { return try await SpeechReadingPreparation.prepare(snapshot, language: language, ai: ai) }
+        guard prepareNumericAI, AIRouter.isAnyModelReady else { return snapshot }
+        do { return try await SpeechReadingPreparation.prepare(snapshot, language: language) }
         catch {
             if !Task.isCancelled { status = "AI chưa chuẩn hóa được · dùng cách đọc văn bản gốc." }
             return snapshot
@@ -232,9 +340,7 @@ struct TextReaderView: View {
             for (index, part) in parts.enumerated() {
                 guard !Task.isCancelled else { return }
                 tts.speak(id: playbackID, text: part.text, language: selectedLanguage)
-                while tts.isSpeaking && !Task.isCancelled {
-                    do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
-                }
+                await tts.waitUntilFinished()
                 guard !Task.isCancelled else { return }
                 if index < parts.count - 1 {
                     do { try await Task.sleep(for: .seconds(part.pause)) } catch { return }

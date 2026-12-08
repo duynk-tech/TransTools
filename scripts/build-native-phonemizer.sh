@@ -4,7 +4,7 @@
 set -euo pipefail
 cd "${0:A:h:h}"
 revision=e825173f235d08ea19315b2b279fb11153b44cea
-source_dir="$PWD/build/sea-g2p-native-source"
+source_dir="$PWD/build.noindex/sea-g2p-native-source"
 if [[ ! -d "$source_dir/.git" ]]; then
     git clone https://github.com/pnnbao97/sea-g2p.git "$source_dir"
 fi

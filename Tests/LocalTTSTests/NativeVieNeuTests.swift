@@ -1,5 +1,6 @@
 import XCTest
 @testable import TransTools
+@testable import SharedCore
 @testable import LocalSpeechBackend
 
 final class NativeVieNeuTests: XCTestCase {

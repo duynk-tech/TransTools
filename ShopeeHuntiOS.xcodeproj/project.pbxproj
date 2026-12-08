@@ -1,0 +1,710 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		A10000010000000000000001 /* ShopeeCoreModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000010000000000000001 /* ShopeeCoreModels.swift */; };
+		A10000020000000000000001 /* CheckoutRuleEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000020000000000000001 /* CheckoutRuleEngine.swift */; };
+		A10000030000000000000001 /* MultiSlotVoucherOptimizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000030000000000000001 /* MultiSlotVoucherOptimizer.swift */; };
+		A10000040000000000000001 /* PrecisionClock.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000040000000000000001 /* PrecisionClock.swift */; };
+		A10000050000000000000001 /* ShopeeCloudSync.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000050000000000000001 /* ShopeeCloudSync.swift */; };
+		A10000070000000000000001 /* ShopeeAutomation.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000070000000000000001 /* ShopeeAutomation.swift */; };
+		A10000080000000000000001 /* ShopeeKeychain.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000080000000000000001 /* ShopeeKeychain.swift */; };
+		A10000090000000000000001 /* ShopeeScreenStateEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000090000000000000001 /* ShopeeScreenStateEngine.swift */; };
+		A20000030000000000000001 /* ShopeeHuntiOSStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000030000000000000001 /* ShopeeHuntiOSStore.swift */; };
+		A20000040000000000000001 /* HuntLiveActivityManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000040000000000000001 /* HuntLiveActivityManager.swift */; };
+		A20000050000000000000001 /* ShopeeHuntiOSApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000050000000000000001 /* ShopeeHuntiOSApp.swift */; };
+		A20000080000000000000001 /* ShopeeIOSDesign.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000080000000000000001 /* ShopeeIOSDesign.swift */; };
+		A20000090000000000000001 /* HuntDashboardTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000090000000000000001 /* HuntDashboardTabView.swift */; };
+		A20000120000000000000001 /* AuditAndSettingsTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000120000000000000001 /* AuditAndSettingsTabView.swift */; };
+		A20000130000000000000001 /* ShopeeLANClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000130000000000000001 /* ShopeeLANClient.swift */; };
+		A20000060000000000000001 /* libShopeeCore.a in Frameworks */ = {isa = PBXBuildFile; fileRef = P10000010000000000000001 /* libShopeeCore.a */; };
+		A20000070000000000000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = F20000070000000000000001 /* Assets.xcassets */; };
+		A30001000000000000000000 /* ConversationLanguage.swift in Sources */ = {isa = PBXBuildFile; fileRef = F30001000000000000000000 /* ConversationLanguage.swift */; };
+		A30002000000000000000000 /* SpeechRecognizers.swift in Sources */ = {isa = PBXBuildFile; fileRef = F30002000000000000000000 /* SpeechRecognizers.swift */; };
+		A30003000000000000000000 /* OfflinePacks.swift in Sources */ = {isa = PBXBuildFile; fileRef = F30003000000000000000000 /* OfflinePacks.swift */; };
+		A30004000000000000000000 /* LiveTranslationPipeline.swift in Sources */ = {isa = PBXBuildFile; fileRef = F30004000000000000000000 /* LiveTranslationPipeline.swift */; };
+		A30005000000000000000000 /* TransToolsiOSApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = F30005000000000000000000 /* TransToolsiOSApp.swift */; };
+		A30006000000000000000000 /* ConversationStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = F30006000000000000000000 /* ConversationStore.swift */; };
+		A30007000000000000000000 /* AudioIO.swift in Sources */ = {isa = PBXBuildFile; fileRef = F30007000000000000000000 /* AudioIO.swift */; };
+		A30008000000000000000000 /* LanguagePacksModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = F30008000000000000000000 /* LanguagePacksModel.swift */; };
+		A30009000000000000000000 /* Design.swift in Sources */ = {isa = PBXBuildFile; fileRef = F30009000000000000000000 /* Design.swift */; };
+		A30010000000000000000000 /* ConversationScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = F30010000000000000000000 /* ConversationScreen.swift */; };
+		A30011000000000000000000 /* LanguagePacksScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = F30011000000000000000000 /* LanguagePacksScreen.swift */; };
+		A30016000000000000000000 /* AmbientEffects.swift in Sources */ = {isa = PBXBuildFile; fileRef = F30016000000000000000000 /* AmbientEffects.swift */; };
+		A30012000000000000000000 /* MascotBuddy.swift in Sources */ = {isa = PBXBuildFile; fileRef = F30012000000000000000000 /* MascotBuddy.swift */; };
+		A30013000000000000000000 /* CritterMascots.swift in Sources */ = {isa = PBXBuildFile; fileRef = F30013000000000000000000 /* CritterMascots.swift */; };
+		A30100000000000000000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = F30100000000000000000001 /* Assets.xcassets */; };
+		A30015000000000000000000 /* WidgetSnapshot.swift in Sources */ = {isa = PBXBuildFile; fileRef = F30015000000000000000000 /* WidgetSnapshot.swift */; };
+		A40001000000000000000000 /* TransToolsWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = F40001000000000000000000 /* TransToolsWidget.swift */; };
+		A40002000000000000000000 /* CritterMascots.swift in Sources */ = {isa = PBXBuildFile; fileRef = F30013000000000000000000 /* CritterMascots.swift */; };
+		A40003000000000000000000 /* WidgetSnapshot.swift in Sources */ = {isa = PBXBuildFile; fileRef = F30015000000000000000000 /* WidgetSnapshot.swift */; };
+		A40004000000000000000000 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = F40002000000000000000000 /* Assets.xcassets */; };
+		A40005000000000000000000 /* TransToolsWidget.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = P40000010000000000000001 /* TransToolsWidget.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		D10000010000000000000001 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = R10000010000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = T10000010000000000000001;
+			remoteInfo = ShopeeCore;
+		};
+		X40000010000000000000001 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = R10000010000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = T40000010000000000000001;
+			remoteInfo = TransToolsWidget;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		B30000040000000000000001 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				A40005000000000000000000 /* TransToolsWidget.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		F10000010000000000000001 /* ShopeeCoreModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Packages/ShopeeCore/Sources/ShopeeCore/ShopeeCoreModels.swift; sourceTree = "<group>"; };
+		F10000020000000000000001 /* CheckoutRuleEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Packages/ShopeeCore/Sources/ShopeeCore/CheckoutRuleEngine.swift; sourceTree = "<group>"; };
+		F10000030000000000000001 /* MultiSlotVoucherOptimizer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Packages/ShopeeCore/Sources/ShopeeCore/MultiSlotVoucherOptimizer.swift; sourceTree = "<group>"; };
+		F10000040000000000000001 /* PrecisionClock.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Packages/ShopeeCore/Sources/ShopeeCore/PrecisionClock.swift; sourceTree = "<group>"; };
+		F10000050000000000000001 /* ShopeeCloudSync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Packages/ShopeeCore/Sources/ShopeeCore/ShopeeCloudSync.swift; sourceTree = "<group>"; };
+		F10000070000000000000001 /* ShopeeAutomation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Packages/ShopeeCore/Sources/ShopeeCore/ShopeeAutomation.swift; sourceTree = "<group>"; };
+		F10000080000000000000001 /* ShopeeKeychain.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Packages/ShopeeCore/Sources/ShopeeCore/ShopeeKeychain.swift; sourceTree = "<group>"; };
+		F10000090000000000000001 /* ShopeeScreenStateEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Packages/ShopeeCore/Sources/ShopeeCore/ShopeeScreenStateEngine.swift; sourceTree = "<group>"; };
+		F20000030000000000000001 /* ShopeeHuntiOSStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/ShopeeHuntiOS/ShopeeHuntiOSStore.swift; sourceTree = "<group>"; };
+		F20000040000000000000001 /* HuntLiveActivityManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/ShopeeHuntiOS/HuntLiveActivityManager.swift; sourceTree = "<group>"; };
+		F20000050000000000000001 /* ShopeeHuntiOSApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/ShopeeHuntiOS/ShopeeHuntiOSApp.swift; sourceTree = "<group>"; };
+		F20000080000000000000001 /* ShopeeIOSDesign.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/ShopeeHuntiOS/ShopeeIOSDesign.swift; sourceTree = "<group>"; };
+		F20000090000000000000001 /* HuntDashboardTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/ShopeeHuntiOS/HuntDashboardTabView.swift; sourceTree = "<group>"; };
+		F20000120000000000000001 /* AuditAndSettingsTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/ShopeeHuntiOS/AuditAndSettingsTabView.swift; sourceTree = "<group>"; };
+		F20000130000000000000001 /* ShopeeLANClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/ShopeeHuntiOS/ShopeeLANClient.swift; sourceTree = "<group>"; };
+		F20000060000000000000001 /* Info-ShopeeHuntiOS.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "Info-ShopeeHuntiOS.plist"; sourceTree = "<group>"; };
+		F20000070000000000000001 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Sources/ShopeeHuntiOS/Assets.xcassets; sourceTree = "<group>"; };
+		P10000010000000000000001 /* libShopeeCore.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = libShopeeCore.a; sourceTree = BUILT_PRODUCTS_DIR; };
+		P20000010000000000000001 /* ShopeeHuntiOS.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = ShopeeHuntiOS.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		F30001000000000000000000 /* ConversationLanguage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/TransToolsiOS/Core/ConversationLanguage.swift; sourceTree = "<group>"; };
+		F30002000000000000000000 /* SpeechRecognizers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/TransToolsiOS/Core/SpeechRecognizers.swift; sourceTree = "<group>"; };
+		F30003000000000000000000 /* OfflinePacks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/TransToolsiOS/Core/OfflinePacks.swift; sourceTree = "<group>"; };
+		F30004000000000000000000 /* LiveTranslationPipeline.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/TransToolsiOS/Core/LiveTranslationPipeline.swift; sourceTree = "<group>"; };
+		F30005000000000000000000 /* TransToolsiOSApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/TransToolsiOS/App/TransToolsiOSApp.swift; sourceTree = "<group>"; };
+		F30006000000000000000000 /* ConversationStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/TransToolsiOS/App/ConversationStore.swift; sourceTree = "<group>"; };
+		F30007000000000000000000 /* AudioIO.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/TransToolsiOS/App/AudioIO.swift; sourceTree = "<group>"; };
+		F30008000000000000000000 /* LanguagePacksModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/TransToolsiOS/App/LanguagePacksModel.swift; sourceTree = "<group>"; };
+		F30009000000000000000000 /* Design.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/TransToolsiOS/App/Design.swift; sourceTree = "<group>"; };
+		F30010000000000000000000 /* ConversationScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/TransToolsiOS/Views/ConversationScreen.swift; sourceTree = "<group>"; };
+		F30011000000000000000000 /* LanguagePacksScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/TransToolsiOS/Views/LanguagePacksScreen.swift; sourceTree = "<group>"; };
+		F30016000000000000000000 /* AmbientEffects.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/TransToolsiOS/Views/AmbientEffects.swift; sourceTree = "<group>"; };
+		F30012000000000000000000 /* MascotBuddy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/TransToolsiOS/Views/MascotBuddy.swift; sourceTree = "<group>"; };
+		F30013000000000000000000 /* CritterMascots.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/TransTools/CritterMascots.swift; sourceTree = "<group>"; };
+		F30100000000000000000001 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Sources/TransToolsiOS/Assets.xcassets; sourceTree = "<group>"; };
+		F30200000000000000000001 /* Info-TransToolsiOS.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "Info-TransToolsiOS.plist"; sourceTree = "<group>"; };
+		P30000010000000000000001 /* TransToolsiOS.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = TransToolsiOS.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		F30015000000000000000000 /* WidgetSnapshot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/TransToolsiOS/Shared/WidgetSnapshot.swift; sourceTree = "<group>"; };
+		F40001000000000000000000 /* TransToolsWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/TransToolsWidget/TransToolsWidget.swift; sourceTree = "<group>"; };
+		F40002000000000000000000 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Sources/TransToolsWidget/Assets.xcassets; sourceTree = "<group>"; };
+		F40003000000000000000000 /* Info-TransToolsWidget.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "Info-TransToolsWidget.plist"; sourceTree = "<group>"; };
+		F40004000000000000000000 /* TransToolsiOS.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = TransToolsiOS.entitlements; sourceTree = "<group>"; };
+		P40000010000000000000001 /* TransToolsWidget.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = TransToolsWidget.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		B10000020000000000000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		B20000020000000000000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A20000060000000000000001 /* libShopeeCore.a in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		B30000020000000000000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		B40000020000000000000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		G00000010000000000000001 = {
+			isa = PBXGroup;
+			children = (
+				G10000010000000000000001 /* ShopeeCore */,
+				G20000010000000000000001 /* ShopeeHuntiOS */,
+				F20000060000000000000001 /* Info-ShopeeHuntiOS.plist */,
+				G40000010000000000000001 /* TransToolsiOS */,
+				G50000010000000000000001 /* TransToolsWidget */,
+				G30000010000000000000001 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		G10000010000000000000001 /* ShopeeCore */ = {
+			isa = PBXGroup;
+			children = (
+				F10000010000000000000001 /* ShopeeCoreModels.swift */,
+				F10000020000000000000001 /* CheckoutRuleEngine.swift */,
+				F10000030000000000000001 /* MultiSlotVoucherOptimizer.swift */,
+				F10000040000000000000001 /* PrecisionClock.swift */,
+				F10000050000000000000001 /* ShopeeCloudSync.swift */,
+				F10000070000000000000001 /* ShopeeAutomation.swift */,
+				F10000080000000000000001 /* ShopeeKeychain.swift */,
+				F10000090000000000000001 /* ShopeeScreenStateEngine.swift */,
+			);
+			name = ShopeeCore;
+			sourceTree = "<group>";
+		};
+		G20000010000000000000001 /* ShopeeHuntiOS */ = {
+			isa = PBXGroup;
+			children = (
+				F20000030000000000000001 /* ShopeeHuntiOSStore.swift */,
+				F20000040000000000000001 /* HuntLiveActivityManager.swift */,
+				F20000050000000000000001 /* ShopeeHuntiOSApp.swift */,
+				F20000080000000000000001 /* ShopeeIOSDesign.swift */,
+				F20000090000000000000001 /* HuntDashboardTabView.swift */,
+				F20000120000000000000001 /* AuditAndSettingsTabView.swift */,
+				F20000130000000000000001 /* ShopeeLANClient.swift */,
+				F20000070000000000000001 /* Assets.xcassets */,
+			);
+			name = ShopeeHuntiOS;
+			sourceTree = "<group>";
+		};
+		G30000010000000000000001 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				P10000010000000000000001 /* libShopeeCore.a */,
+				P20000010000000000000001 /* ShopeeHuntiOS.app */,
+				P30000010000000000000001 /* TransToolsiOS.app */,
+				P40000010000000000000001 /* TransToolsWidget.appex */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		G40000010000000000000001 /* TransToolsiOS */ = {
+			isa = PBXGroup;
+			children = (
+				G40000020000000000000001 /* Core */,
+				G40000030000000000000001 /* App */,
+				G40000040000000000000001 /* Views */,
+				F30100000000000000000001 /* Assets.xcassets */,
+				F30200000000000000000001 /* Info-TransToolsiOS.plist */,
+				F40004000000000000000000 /* TransToolsiOS.entitlements */,
+				F30015000000000000000000 /* WidgetSnapshot.swift */,
+			);
+			name = TransToolsiOS;
+			sourceTree = "<group>";
+		};
+		G40000020000000000000001 /* Core */ = {
+			isa = PBXGroup;
+			children = (
+				F30001000000000000000000 /* ConversationLanguage.swift */,
+				F30002000000000000000000 /* SpeechRecognizers.swift */,
+				F30003000000000000000000 /* OfflinePacks.swift */,
+				F30004000000000000000000 /* LiveTranslationPipeline.swift */,
+			);
+			name = Core;
+			sourceTree = "<group>";
+		};
+		G40000030000000000000001 /* App */ = {
+			isa = PBXGroup;
+			children = (
+				F30005000000000000000000 /* TransToolsiOSApp.swift */,
+				F30006000000000000000000 /* ConversationStore.swift */,
+				F30007000000000000000000 /* AudioIO.swift */,
+				F30008000000000000000000 /* LanguagePacksModel.swift */,
+				F30009000000000000000000 /* Design.swift */,
+			);
+			name = App;
+			sourceTree = "<group>";
+		};
+		G40000040000000000000001 /* Views */ = {
+			isa = PBXGroup;
+			children = (
+				F30010000000000000000000 /* ConversationScreen.swift */,
+				F30011000000000000000000 /* LanguagePacksScreen.swift */,
+				F30012000000000000000000 /* MascotBuddy.swift */,
+				F30016000000000000000000 /* AmbientEffects.swift */,
+				F30013000000000000000000 /* CritterMascots.swift */,
+			);
+			name = Views;
+			sourceTree = "<group>";
+		};
+		G50000010000000000000001 /* TransToolsWidget */ = {
+			isa = PBXGroup;
+			children = (
+				F40001000000000000000000 /* TransToolsWidget.swift */,
+				F40002000000000000000000 /* Assets.xcassets */,
+				F40003000000000000000000 /* Info-TransToolsWidget.plist */,
+			);
+			name = TransToolsWidget;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		T10000010000000000000001 /* ShopeeCore */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = C10000010000000000000001 /* Build configuration list for PBXNativeTarget "ShopeeCore" */;
+			buildPhases = (
+				B10000010000000000000001 /* Sources */,
+				B10000020000000000000001 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = ShopeeCore;
+			productName = ShopeeCore;
+			productReference = P10000010000000000000001 /* libShopeeCore.a */;
+			productType = "com.apple.product-type.library.static";
+		};
+		T20000010000000000000001 /* ShopeeHuntiOS */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = C20000010000000000000001 /* Build configuration list for PBXNativeTarget "ShopeeHuntiOS" */;
+			buildPhases = (
+				B20000010000000000000001 /* Sources */,
+				B20000020000000000000001 /* Frameworks */,
+				B20000030000000000000001 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				D20000010000000000000001 /* PBXTargetDependency */,
+			);
+			name = ShopeeHuntiOS;
+			productName = ShopeeHuntiOS;
+			productReference = P20000010000000000000001 /* ShopeeHuntiOS.app */;
+			productType = "com.apple.product-type.application";
+		};
+		T30000010000000000000001 /* TransToolsiOS */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = C30000010000000000000001 /* Build configuration list for PBXNativeTarget "TransToolsiOS" */;
+			buildPhases = (
+				B30000010000000000000001 /* Sources */,
+				B30000020000000000000001 /* Frameworks */,
+				B30000030000000000000001 /* Resources */,
+				B30000040000000000000001 /* Embed Foundation Extensions */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				D40000010000000000000001 /* PBXTargetDependency */,
+			);
+			name = TransToolsiOS;
+			productName = TransToolsiOS;
+			productReference = P30000010000000000000001 /* TransToolsiOS.app */;
+			productType = "com.apple.product-type.application";
+		};
+		T40000010000000000000001 /* TransToolsWidget */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = C40000010000000000000001 /* Build configuration list for PBXNativeTarget "TransToolsWidget" */;
+			buildPhases = (
+				B40000010000000000000001 /* Sources */,
+				B40000020000000000000001 /* Frameworks */,
+				B40000030000000000000001 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = TransToolsWidget;
+			productName = TransToolsWidget;
+			productReference = P40000010000000000000001 /* TransToolsWidget.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		R10000010000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 1600;
+				LastUpgradeCheck = 1600;
+			};
+			buildConfigurationList = C00000010000000000000001 /* Build configuration list for PBXProject "ShopeeHuntiOS" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = vi;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				vi,
+				en,
+				Base,
+			);
+			mainGroup = G00000010000000000000001;
+			productRefGroup = G30000010000000000000001 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				T10000010000000000000001 /* ShopeeCore */,
+				T20000010000000000000001 /* ShopeeHuntiOS */,
+				T30000010000000000000001 /* TransToolsiOS */,
+				T40000010000000000000001 /* TransToolsWidget */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		B20000030000000000000001 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A20000070000000000000001 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		B30000030000000000000001 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A30100000000000000000001 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		B40000030000000000000001 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A40004000000000000000000 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		B10000010000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A10000010000000000000001 /* ShopeeCoreModels.swift in Sources */,
+				A10000020000000000000001 /* CheckoutRuleEngine.swift in Sources */,
+				A10000030000000000000001 /* MultiSlotVoucherOptimizer.swift in Sources */,
+				A10000040000000000000001 /* PrecisionClock.swift in Sources */,
+				A10000050000000000000001 /* ShopeeCloudSync.swift in Sources */,
+				A10000070000000000000001 /* ShopeeAutomation.swift in Sources */,
+				A10000080000000000000001 /* ShopeeKeychain.swift in Sources */,
+				A10000090000000000000001 /* ShopeeScreenStateEngine.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		B20000010000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A20000030000000000000001 /* ShopeeHuntiOSStore.swift in Sources */,
+				A20000040000000000000001 /* HuntLiveActivityManager.swift in Sources */,
+				A20000050000000000000001 /* ShopeeHuntiOSApp.swift in Sources */,
+				A20000080000000000000001 /* ShopeeIOSDesign.swift in Sources */,
+				A20000090000000000000001 /* HuntDashboardTabView.swift in Sources */,
+				A20000120000000000000001 /* AuditAndSettingsTabView.swift in Sources */,
+				A20000130000000000000001 /* ShopeeLANClient.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		B30000010000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A30001000000000000000000 /* ConversationLanguage.swift in Sources */,
+				A30002000000000000000000 /* SpeechRecognizers.swift in Sources */,
+				A30003000000000000000000 /* OfflinePacks.swift in Sources */,
+				A30004000000000000000000 /* LiveTranslationPipeline.swift in Sources */,
+				A30005000000000000000000 /* TransToolsiOSApp.swift in Sources */,
+				A30006000000000000000000 /* ConversationStore.swift in Sources */,
+				A30007000000000000000000 /* AudioIO.swift in Sources */,
+				A30008000000000000000000 /* LanguagePacksModel.swift in Sources */,
+				A30009000000000000000000 /* Design.swift in Sources */,
+				A30010000000000000000000 /* ConversationScreen.swift in Sources */,
+				A30011000000000000000000 /* LanguagePacksScreen.swift in Sources */,
+				A30012000000000000000000 /* MascotBuddy.swift in Sources */,
+				A30016000000000000000000 /* AmbientEffects.swift in Sources */,
+				A30015000000000000000000 /* WidgetSnapshot.swift in Sources */,
+				A30013000000000000000000 /* CritterMascots.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		B40000010000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A40001000000000000000000 /* TransToolsWidget.swift in Sources */,
+				A40002000000000000000000 /* CritterMascots.swift in Sources */,
+				A40003000000000000000000 /* WidgetSnapshot.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		D20000010000000000000001 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = T10000010000000000000001 /* ShopeeCore */;
+			targetProxy = D10000010000000000000001 /* PBXContainerItemProxy */;
+		};
+		D40000010000000000000001 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = T40000010000000000000001 /* TransToolsWidget */;
+			targetProxy = X40000010000000000000001 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		CF0000010000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		CF0000020000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		CF1000010000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				PRODUCT_NAME = ShopeeCore;
+				SKIP_INSTALL = YES;
+			};
+			name = Debug;
+		};
+		CF1000020000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				PRODUCT_NAME = ShopeeCore;
+				SKIP_INSTALL = YES;
+			};
+			name = Release;
+		};
+		CF2000010000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = WEL42X2SV7;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = "Info-ShopeeHuntiOS.plist";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.duynk.shopeehunt.ios;
+				PRODUCT_NAME = ShopeeHuntiOS;
+			};
+			name = Debug;
+		};
+		CF2000020000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = WEL42X2SV7;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = "Info-ShopeeHuntiOS.plist";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.duynk.shopeehunt.ios;
+				PRODUCT_NAME = ShopeeHuntiOS;
+			};
+			name = Release;
+		};
+		CF3000010000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = TransToolsiOS.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = WEL42X2SV7;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = "Info-TransToolsiOS.plist";
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.duynk.transtools.ios;
+				PRODUCT_NAME = TransToolsiOS;
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		CF3000020000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = TransToolsiOS.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = WEL42X2SV7;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = "Info-TransToolsiOS.plist";
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.duynk.transtools.ios;
+				PRODUCT_NAME = TransToolsiOS;
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+		CF4000010000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = TransToolsiOS.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = WEL42X2SV7;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = "Info-TransToolsWidget.plist";
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.duynk.transtools.ios.widget;
+				PRODUCT_NAME = TransToolsWidget;
+				SKIP_INSTALL = YES;
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		CF4000020000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = TransToolsiOS.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = WEL42X2SV7;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = "Info-TransToolsWidget.plist";
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.duynk.transtools.ios.widget;
+				PRODUCT_NAME = TransToolsWidget;
+				SKIP_INSTALL = YES;
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		C00000010000000000000001 /* Build configuration list for PBXProject "ShopeeHuntiOS" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				CF0000010000000000000001 /* Debug */,
+				CF0000020000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		C10000010000000000000001 /* Build configuration list for PBXNativeTarget "ShopeeCore" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				CF1000010000000000000001 /* Debug */,
+				CF1000020000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		C20000010000000000000001 /* Build configuration list for PBXNativeTarget "ShopeeHuntiOS" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				CF2000010000000000000001 /* Debug */,
+				CF2000020000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		C30000010000000000000001 /* Build configuration list for PBXNativeTarget "TransToolsiOS" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				CF3000010000000000000001 /* Debug */,
+				CF3000020000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		C40000010000000000000001 /* Build configuration list for PBXNativeTarget "TransToolsWidget" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				CF4000010000000000000001 /* Debug */,
+				CF4000020000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = R10000010000000000000001 /* Project object */;
+}

@@ -1,6 +1,7 @@
 import XCTest
 @testable import LocalSpeechBackend
 @testable import TransTools
+@testable import SharedCore
 
 final class PersonalVoiceTests: XCTestCase {
     func testFrontEndMatchesKaldiReference() throws {

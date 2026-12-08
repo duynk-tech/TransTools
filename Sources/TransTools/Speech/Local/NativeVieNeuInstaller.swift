@@ -1,3 +1,4 @@
+import SharedCore
 import Foundation
 import CryptoKit
 import LocalSpeechBackend

@@ -11,7 +11,7 @@ background = Image.new('RGBA', (size, size))
 draw = ImageDraw.Draw(background)
 for y in range(size):
     t = y / size
-    draw.line((0, y, size, y), fill=(round(48 - 23*t), round(77 - 33*t), round(104 - 37*t), 255))
+    draw.line((0, y, size, y), fill=(round(207 - 49*t), round(235 - 34*t), round(224 - 35*t), 255))
 background.putalpha(mask)
 canvas.alpha_composite(background)
 mascot = Image.open(ROOT/'Resources/Mascot3D.png').convert('RGBA')
@@ -20,7 +20,7 @@ mascot.thumbnail((780, 790), Image.Resampling.LANCZOS)
 x = (size - mascot.width)//2
 y = 112 + (790 - mascot.height)//2
 shadow = Image.new('RGBA', (size, size))
-ImageDraw.Draw(shadow).ellipse((270, 844, 754, 900), fill=(4, 18, 55, 115))
+ImageDraw.Draw(shadow).ellipse((270, 844, 754, 900), fill=(30, 101, 83, 72))
 canvas.alpha_composite(shadow.filter(ImageFilter.GaussianBlur(18)))
 canvas.alpha_composite(mascot, (x, y))
 canvas.save(ROOT/'Resources/AppIcon.png')
@@ -32,4 +32,5 @@ for side in [16, 32, 128, 256, 512]:
         suffix = '@2x' if scale == 2 else ''
         canvas.resize((side*scale, side*scale), Image.Resampling.LANCZOS).save(iconset/f'icon_{side}x{side}{suffix}.png')
 shutil.copy2(ROOT/'Resources/AppIcon.png', ROOT/'docs/assets/app-icon.png')
+shutil.copy2(ROOT/'Resources/AppIcon.png', ROOT/'windows/TransTools/Resources/AppIcon.png')
 print(iconset)

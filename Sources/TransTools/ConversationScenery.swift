@@ -1,3 +1,4 @@
+import SharedCore
 import SwiftUI
 
 /// Static, topic-specific accents: no timers or animation render loop.

@@ -14,8 +14,6 @@
   ],
   "purpose": "UI pose images and artistic reference; not a trained Vision model",
   "files": {
-    "EyeLeft.png": "0ac5f9cbc507424c4e18d41fed8eea4402b05acd8a1de8684df69e0857ead29d",
-    "EyeRight.png": "1385c7788cbf2092f00d7e346c0a6c0cbcd4b140ddf27ae269150d1bf5f6514e",
     "coffee.png": "9817615350441e4eb1599a5f4b22ae8b9b998144887179ccc72ca71339a1aa03",
     "flowers.png": "dd9a7bc5078e7973d6dbf2f63415c5fd23ae7a77df2c57a6b86206eea632a8ee",
     "sleeping.png": "9ea2ae9a69a122509b9c61f5e09c7f0f579b994e96685e1f715c30026cb897a7",

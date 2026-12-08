@@ -1,3 +1,4 @@
+import SharedCore
 import SwiftUI
 
 struct LetterPronunciationView: View {
@@ -108,7 +109,7 @@ struct LetterPronunciationView: View {
                         .font(.title3.bold())
                         .textSelection(.enabled)
                     Text(level == 0 ? "Nghe tên chữ / cách đọc chuẩn." : "Nghe ngữ cảnh rồi đọc theo; chú ý âm trước và sau.")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.caption).foregroundStyle(.glassSecondary)
                 }
 
                 Spacer()
@@ -139,14 +140,14 @@ struct LetterPronunciationView: View {
 
             if localFile != nil {
                 HStack {
-                    Text("AudioLang · file đã lưu trên máy").font(.caption).foregroundStyle(.secondary)
+                    Text("AudioLang · file đã lưu trên máy").font(.caption).foregroundStyle(.glassSecondary)
                     Spacer()
                     Button("Dừng") { audio.stop() }.disabled(audio.active == nil)
                 }
             }
 
             Text("Nguồn học liệu: \(sourceName). Nhấn 'Phát âm ngay' để nghe âm chuẩn; biểu tượng Safari để mở trang bài học gốc.")
-                .font(.caption).foregroundStyle(.secondary)
+                .font(.caption).foregroundStyle(.glassSecondary)
 
             DisclosureGroup("Cách luyện & Ghi chú nguồn") {
                 VStack(alignment: .leading, spacing: 8) {
@@ -162,7 +163,7 @@ struct LetterPronunciationView: View {
                         Link("Cẩm nang phiên âm Pinyin · ZIM Academy ↗", destination: ChinesePinyinData.zimPinyinURL)
                     }
                 }
-                .font(.caption).foregroundStyle(.secondary).padding(.top, 6)
+                .font(.caption).foregroundStyle(.glassSecondary).padding(.top, 6)
             }
             .font(.caption)
         }

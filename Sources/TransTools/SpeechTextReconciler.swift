@@ -148,12 +148,103 @@ enum SpeechTextReconciler {
     }
 }
 
+/// How much text a subtitle can show: spec FR-005 keeps one caption within three lines.
+struct SubtitleLineLayout: Equatable {
+    /// Columns per line at the default subtitle font and width.
+    var charactersPerLine: Int = 52
+    var maximumLines: Int = 3
+
+    static let `default` = SubtitleLineLayout()
+
+    var widthLimit: Int { max(40, charactersPerLine * maximumLines) }
+
+    /// Columns a string occupies: wide (CJK, full-width) characters take two.
+    static func displayWidth(_ text: String) -> Int {
+        text.unicodeScalars.reduce(0) { $0 + (isWide($1) ? 2 : 1) }
+            - text.unicodeScalars.filter { $0.properties.generalCategory == .nonspacingMark }.count
+    }
+
+    static func displayWidth(_ character: Character) -> Int { displayWidth(String(character)) }
+
+    private static func isWide(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.value {
+        case 0x1100...0x115F, 0x2E80...0x303E, 0x3041...0x33FF, 0x3400...0x4DBF, 0x4E00...0x9FFF,
+             0xA000...0xA4CF, 0xAC00...0xD7A3, 0xF900...0xFAFF, 0xFE30...0xFE4F, 0xFF00...0xFF60,
+             0xFFE0...0xFFE6, 0x20000...0x2FFFD, 0x30000...0x3FFFD:
+            return true
+        default:
+            return false
+        }
+    }
+}
+
 /// Caption chunks preserve the original text; sentence boundaries come from
 /// Foundation's linguistic segmentation, with a safety limit for unpunctuated speech.
 enum CaptionSegmenter {
+    /// Splits by displayed width (FR-005) instead of word count: each chunk fits
+    /// `layout` lines, preferring punctuation, then spaces, never dropping words.
+    static func chunks(_ text: String, layout: SubtitleLineLayout) -> [String] {
+        sentences(text).flatMap { split($0, widthLimit: layout.widthLimit) }
+    }
+
+    /// Pause-aware split, as `chunks(_:raw:segments:)`, bounded by displayed width.
+    static func chunks(_ text: String, raw: String, segments: [(String, Double, Double)],
+                       layout: SubtitleLineLayout) -> [String] {
+        chunks(text, raw: raw, segments: segments) { chunks($0, layout: layout) }
+    }
+
+    private static func sentences(_ text: String) -> [String] {
+        var sentences: [String] = []
+        text.enumerateSubstrings(in: text.startIndex..<text.endIndex, options: [.bySentences, .substringNotRequired]) { _, range, _, _ in
+            sentences.append(String(text[range]))
+        }
+        if sentences.isEmpty { sentences = [text] }
+        // Foundation can treat titles such as “Dr.” as a standalone sentence.
+        let abbreviations: Set<String> = ["mr", "mrs", "ms", "dr", "prof", "sr", "jr", "e.g", "i.e", "vs", "etc"]
+        var merged: [String] = []
+        for sentence in sentences {
+            if let previous = merged.last,
+               let lastWord = SpeechTextReconciler.words(previous).last,
+               abbreviations.contains(SpeechTextReconciler.normalized(lastWord)) {
+                merged[merged.count - 1] += sentence
+            } else { merged.append(sentence) }
+        }
+        return merged
+    }
+
+    private static func split(_ sentence: String, widthLimit: Int) -> [String] {
+        var remaining = sentence.trimmingCharacters(in: .whitespacesAndNewlines)
+        var result: [String] = []
+        while SubtitleLineLayout.displayWidth(remaining) > widthLimit {
+            var width = 0
+            var punctuationBoundary: String.Index?
+            var spaceBoundary: String.Index?
+            var hardBoundary = remaining.endIndex
+            for index in remaining.indices {
+                let character = remaining[index]
+                width += SubtitleLineLayout.displayWidth(character)
+                if width > widthLimit { hardBoundary = index; break }
+                guard width >= widthLimit / 3 else { continue }
+                if ",;:，、；：".contains(character) { punctuationBoundary = remaining.index(after: index) }
+                if character.isWhitespace { spaceBoundary = remaining.index(after: index) }
+            }
+            let boundary = punctuationBoundary ?? spaceBoundary ?? hardBoundary
+            guard boundary > remaining.startIndex, boundary < remaining.endIndex else { break }
+            result.append(String(remaining[..<boundary]).trimmingCharacters(in: .whitespacesAndNewlines))
+            remaining = String(remaining[boundary...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if !remaining.isEmpty { result.append(remaining) }
+        return result
+    }
+
     /// Silence is a secondary boundary when the recognizer omits punctuation.
     /// Slice the original hypothesis so pauses never discard or rewrite words.
     static func chunks(_ text: String, raw: String, segments: [(String, Double, Double)]) -> [String] {
+        chunks(text, raw: raw, segments: segments) { chunks($0) }
+    }
+
+    private static func chunks(_ text: String, raw: String, segments: [(String, Double, Double)],
+                               split chunks: (String) -> [String]) -> [String] {
         guard let suffix = raw.range(of: text, options: .backwards), suffix.upperBound == raw.endIndex,
               let ranges = SpeechTextReconciler.timedRanges(raw, segments: segments) else { return chunks(text) }
         let active = ranges.filter { $0.0.lowerBound >= suffix.lowerBound }

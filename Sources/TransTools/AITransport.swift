@@ -158,6 +158,21 @@ enum AITransport {
     }
 
     static func complete(prompt: String, provider: AIProvider, model: String, key: String, session: URLSession = .shared, timeout: TimeInterval = 60) async throws -> String {
+        if provider == .onDevice {
+            // The free on-device model goes through the unified AI layer; it is slower than
+            // cloud models, so it gets a more generous time budget.
+            let request = AIRequest(model: AIModelRef(connectionID: AIConnections.appleID, model: "on-device"), messages: [.user(prompt)])
+            return try await withThrowingTaskGroup(of: String.self) { group in
+                group.addTask { try await AI.generateText(request) }
+                group.addTask {
+                    try await Task.sleep(nanoseconds: UInt64(max(timeout, 45) * 1_000_000_000))
+                    throw URLError(.timedOut)
+                }
+                defer { group.cancelAll() }
+                guard let result = try await group.next() else { throw CancellationError() }
+                return result
+            }
+        }
         let budget = min(120, max(1, timeout))
         return try await withThrowingTaskGroup(of: String.self) { group in
             group.addTask { try await completeWithinBudget(prompt: prompt, provider: provider, model: model, key: key, session: session) }

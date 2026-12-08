@@ -129,7 +129,10 @@ actor MeetingCheckpointStore {
                             sourceLanguage: incoming.sourceLanguage ?? previous.sourceLanguage,
                             targetLanguage: previous.targetLanguage, translationProvider: previous.translationProvider,
                             translationModel: previous.translationModel, sourceRevision: incoming.sourceRevision,
-                            translationSource: previous.translationSource, translationRevision: previous.translationRevision)
+                            translationSource: previous.translationSource, translationRevision: previous.translationRevision,
+                            streamRole: incoming.streamRole ?? previous.streamRole,
+                            echoSuspected: incoming.echoSuspected ?? previous.echoSuspected,
+                            latency: incoming.latency ?? previous.latency)
                         rows[row] = combined
                     } else { rows[row] = incoming }
                 } else if newRevision == oldRevision, incoming.original == previous.original,
@@ -143,7 +146,7 @@ actor MeetingCheckpointStore {
         updated[index] = MeetingSession(id: existing.id, title: existing.title,
             createdAt: existing.createdAt, durationSeconds: max(existing.durationSeconds, checkpoint.durationSeconds),
             audioSource: existing.audioSource, notes: existing.notes, captions: rows,
-            conversationProfile: existing.conversationProfile)
+            conversationProfile: existing.conversationProfile, streams: existing.streams ?? checkpoint.streams)
         return updated
     }
 }

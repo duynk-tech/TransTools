@@ -1,6 +1,7 @@
 import XCTest
 import CryptoKit
 @testable import TransTools
+@testable import SharedCore
 
 final class ModelRegistryTests: XCTestCase {
     func testRegistryUsesExactExistingManifests() throws {

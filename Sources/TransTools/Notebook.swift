@@ -1,8 +1,9 @@
+import SharedCore
 import SwiftUI
 import AppKit
 import UniformTypeIdentifiers
 
-// MARK: - Web-Style Tab Item (Flat Icons, Underline Indicator)
+// MARK: - Studio Tab Item for Notebook
 
 private struct NotebookWebTabItem: View {
     let title: String
@@ -14,50 +15,42 @@ private struct NotebookWebTabItem: View {
 
     var body: some View {
         Button(action: action) {
-            VStack(spacing: 0) {
-                HStack(spacing: 7) {
-                    Image(systemName: icon)
-                        .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
-                        .foregroundStyle(isSelected ? TransToolsTheme.accent : (isHovered ? .primary : .secondary))
+            HStack(spacing: 8) {
+                Image(systemName: icon)
+                    .font(.system(size: 12.5, weight: .bold))
+                    .foregroundStyle(isSelected ? .white : TransToolsTheme.accent)
 
-                    Text(title)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(isSelected ? .primary : (isHovered ? .primary : .secondary))
+                Text(title)
+                    .font(.system(size: 12.5, weight: isSelected ? .bold : .semibold))
+                    .foregroundStyle(isSelected ? .white : .primary)
+                    .lineLimit(1)
 
-                    Text("\(count)")
-                        .font(.system(size: 11, weight: .semibold, design: .rounded))
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(
-                            isSelected
-                                ? TransToolsTheme.accent.opacity(0.14)
-                                : Color.secondary.opacity(0.1)
-                        )
-                        .foregroundStyle(isSelected ? TransToolsTheme.accent : .secondary)
-                        .clipShape(Capsule())
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-                .contentShape(Rectangle())
-
-                // Web-style active indicator bar
-                ZStack {
-                    Rectangle()
-                        .fill(Color.clear)
-                        .frame(height: 2.5)
-
-                    if isSelected {
-                        RoundedRectangle(cornerRadius: 1.5)
-                            .fill(TransToolsTheme.accent)
-                            .frame(height: 2.5)
-                    }
-                }
+                Text("\(count)")
+                    .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(
+                        isSelected
+                            ? Color.white.opacity(0.24)
+                            : TransToolsTheme.accent.opacity(0.14)
+                    )
+                    .foregroundStyle(isSelected ? .white : TransToolsTheme.accent)
+                    .clipShape(Capsule())
             }
+            .padding(.horizontal, 12)
+            .frame(height: 32)
+            .fixedSize()
             .background(
-                isHovered && !isSelected
-                    ? Color.primary.opacity(0.04)
-                    : Color.clear
+                isSelected
+                    ? AnyShapeStyle(TransToolsTheme.accentGradient)
+                    : (isHovered ? AnyShapeStyle(TransToolsTheme.accent.opacity(0.08)) : AnyShapeStyle(Color(nsColor: .controlBackgroundColor))),
+                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
             )
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(TransToolsTheme.accent.opacity(isSelected ? 0.5 : 0.18), lineWidth: 1)
+            )
+            .shadow(color: isSelected ? TransToolsTheme.accent.opacity(0.20) : .clear, radius: 5, y: 2)
         }
         .buttonStyle(.plain)
         .onHover { isHovered = $0 }
@@ -79,6 +72,8 @@ struct MeetingNotebookView: View {
     @State private var isEditingNotes = false
     @State private var sessionFilter = 0
     @State private var compactDetail = false
+    @AppStorage("Notebook_ShowAssistant") private var showAssistant = false
+    @ObservedObject private var focus = NotebookFocus.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private let dateGroups = ["Hôm nay", "Hôm qua", "Trước đó"]
     private func dateGroup(_ session: MeetingSession) -> String {
@@ -99,42 +94,73 @@ struct MeetingNotebookView: View {
         filteredSessions.first { $0.id == model.selectedSessionID } ?? filteredSessions.first
     }
 
+    /// The first date group with sessions: its header needs no extra top gap.
+    private var firstVisibleGroup: String? {
+        dateGroups.first { group in filteredSessions.contains { dateGroup($0) == group } }
+    }
+
+    private func notebookTabBar(short: Bool, badgeIconOnly: Bool) -> some View {
+        HStack(spacing: 8) {
+            NotebookWebTabItem(
+                title: short ? "Cuộc họp" : "Cuộc họp & Hội thoại",
+                icon: "bubble.left.and.text.bubble.right.fill",
+                count: model.sessions.count,
+                isSelected: model.selectedNotebookTab == 0
+            ) {
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.15)) { model.selectedNotebookTab = 0 }
+            }
+            NotebookWebTabItem(
+                title: short ? "Từ vựng" : "Từ vựng & Flashcards",
+                icon: "character.book.closed.fill",
+                count: vocabManager.items.count,
+                isSelected: model.selectedNotebookTab == 1
+            ) {
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.15)) { model.selectedNotebookTab = 1 }
+            }
+            Spacer(minLength: 8)
+            if model.selectedNotebookTab == 0 {
+                Button {
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) { showAssistant.toggle() }
+                } label: {
+                    Label("Hỏi Sổ tay", systemImage: "text.bubble").lineLimit(1).fixedSize()
+                }
+                .buttonStyle(TransToolsActionButtonStyle(prominent: showAssistant, height: 32))
+                .help("Hỏi đáp trên toàn bộ cuộc họp, có trích dẫn mở đúng đoạn")
+            }
+            if badgeIconOnly {
+                Image(systemName: "externaldrive.fill.badge.checkmark")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(TransToolsTheme.accent)
+                    .frame(width: 32, height: 32)
+                    .help("Tự động lưu offline")
+                    .accessibilityLabel("Tự động lưu offline")
+            } else {
+                TransToolsStudioBadge(
+                    title: "TỰ ĐỘNG LƯU OFFLINE",
+                    icon: "externaldrive.fill.badge.checkmark",
+                    tint: TransToolsTheme.accent
+                )
+                .fixedSize()
+            }
+        }
+    }
+
     var body: some View {
         VStack(spacing: 0) {
-            // Top Section Web-Style Tab Bar: Sổ tay cuộc họp vs Sổ từ vựng
-            HStack(spacing: 4) {
-                NotebookWebTabItem(
-                    title: "Cuộc họp & Hội thoại",
-                    icon: "bubble.left.and.text.bubble.right.fill",
-                    count: model.sessions.count,
-                    isSelected: model.selectedNotebookTab == 0
-                ) {
-                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.15)) {
-                        model.selectedNotebookTab = 0
-                    }
-                }
-
-                NotebookWebTabItem(
-                    title: "Từ vựng",
-                    icon: "character.book.closed.fill",
-                    count: vocabManager.items.count,
-                    isSelected: model.selectedNotebookTab == 1
-                ) {
-                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.15)) {
-                        model.selectedNotebookTab = 1
-                    }
-                }
-
-                Spacer()
+            // Tab bar: one line at every width; titles shorten and the offline badge shrinks to
+            // an icon before anything wraps (ui-guidelines §3).
+            ViewThatFits(in: .horizontal) {
+                notebookTabBar(short: false, badgeIconOnly: false)
+                notebookTabBar(short: false, badgeIconOnly: true)
+                notebookTabBar(short: true, badgeIconOnly: true)
             }
-            .padding(.horizontal, 16)
-            .background(Color(nsColor: .controlBackgroundColor).opacity(0.85))
-            .overlay(
-                Divider().opacity(0.4),
-                alignment: .bottom
-            )
+            // 12 pt, the same edge as the search field and list below.
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            PanelHairline()
 
             if model.selectedNotebookTab == 0 {
+                HStack(spacing: 0) {
                 NotebookSplitLayout(showDetail: $compactDetail) {
             // Left Pane: Session List & Search
             VStack(spacing: 0) {
@@ -142,7 +168,7 @@ struct MeetingNotebookView: View {
                 HStack(spacing: 6) {
                     Image(systemName: "magnifyingglass")
                         .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.glassSecondary)
 
                     TextField("Tìm tiêu đề, ghi chú, lời thoại…", text: $searchText)
                         .help("Có thể tìm không dấu và nhập nhiều từ, ví dụ: tien do du an")
@@ -160,7 +186,7 @@ struct MeetingNotebookView: View {
                         } label: {
                             Image(systemName: "xmark.circle.fill")
                                 .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(.glassSecondary)
                         }
                         .buttonStyle(.plain)
                     }
@@ -171,10 +197,8 @@ struct MeetingNotebookView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 1))
                 .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-
-
-                Divider().opacity(0.5)
+                .padding(.top, 12)
+                .padding(.bottom, 8)
 
                 HStack(spacing: 0) {
                     ForEach(Array(["Tất cả", "Cuộc họp", "Trò chuyện"].enumerated()), id: \.offset) { index, title in
@@ -183,7 +207,7 @@ struct MeetingNotebookView: View {
                                 .font(.system(size: 13, weight: .semibold))
                                 .lineLimit(1)
                                 .frame(maxWidth: .infinity)
-                                .frame(height: 34)
+                                .frame(height: 30)
                                 .foregroundStyle(sessionFilter == index ? Color.white : TransToolsTheme.accent)
                                 .background(sessionFilter == index ? TransToolsTheme.accent : Color.clear)
                                 .contentShape(Rectangle())
@@ -195,7 +219,8 @@ struct MeetingNotebookView: View {
                 .background(Color(nsColor: .textBackgroundColor))
                 .clipShape(RoundedRectangle(cornerRadius: 9))
                 .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(TransToolsTheme.accent.opacity(0.25), lineWidth: 1))
-                .padding(12)
+                .padding(.horizontal, 12)
+                .padding(.bottom, 4)
                 // Sessions List
                 if model.sessions.isEmpty {
                     VStack(spacing: 12) {
@@ -206,7 +231,7 @@ struct MeetingNotebookView: View {
 
                         Text("Chưa có ghi chép")
                             .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.glassSecondary)
 
                         Text("Khi bạn bắt đầu và kết thúc một phiên họp, toàn bộ nội dung song ngữ và ghi chú sẽ tự động được lưu vào đây.")
                             .font(.system(size: 11))
@@ -224,7 +249,7 @@ struct MeetingNotebookView: View {
                             .foregroundStyle(.secondary.opacity(0.4))
                         Text("Không tìm thấy buổi phù hợp")
                             .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.glassSecondary)
                         Spacer()
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -234,8 +259,9 @@ struct MeetingNotebookView: View {
                             ForEach(dateGroups, id: \.self) { group in
                                 let entries = filteredSessions.filter { dateGroup($0) == group }
                                 if !entries.isEmpty {
-                                    Text(group).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                                        .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 10).padding(.horizontal, 10)
+                                    Text(group).font(.caption.weight(.semibold)).foregroundStyle(.glassSecondary)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .padding(.top, group == firstVisibleGroup ? 4 : 12).padding(.horizontal, 10)
                             ForEach(entries) { session in
                                 SessionRowItem(
                                     session: session,
@@ -256,13 +282,14 @@ struct MeetingNotebookView: View {
                         .padding(.vertical, 8)
                     }
                 }
+                PanelHairline()
                 HStack {
                     Text(searchText != appliedSearch ? "Đang tìm…" :
                         (!appliedSearch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || sessionFilter != 0
                             ? "\(filteredSessions.count) / \(model.sessions.count) bản ghi"
                             : "\(model.sessions.count) bản ghi"))
                         .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.glassSecondary)
                     Spacer()
                     Button(role: .destructive) {
                         deletionIDs = Set(model.sessions.map(\.id))
@@ -277,7 +304,7 @@ struct MeetingNotebookView: View {
                     .accessibilityLabel("Xóa tất cả cuộc họp và hội thoại")
                 }
                 .padding(.horizontal, 12)
-                .padding(.vertical, 6)
+                .padding(.vertical, 10)
                 if model.lastDeletedNotebookSession != nil || !model.lastDeletedNotebookSessions.isEmpty {
                     HStack {
                         Text(model.lastDeletedNotebookSessions.isEmpty ? "Đã xóa bản ghi" : "Đã xóa \(model.lastDeletedNotebookSessions.count) bản ghi").font(.caption)
@@ -306,7 +333,7 @@ struct MeetingNotebookView: View {
 
                     Text("Chọn một cuộc họp để xem chi tiết")
                         .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.glassSecondary)
 
                     Text("Bạn có thể xem lại lời thoại song ngữ, ghi chép hành động (action items), và xuất ra Word (.docx) hoặc Text (.txt).")
                         .font(.system(size: 12))
@@ -350,6 +377,22 @@ struct MeetingNotebookView: View {
         } message: {
             Text("Bạn sẽ xóa \(deletionIDs.count) bản ghi cùng lời thoại và ghi chú, kể cả bản ghi đang bị ẩn bởi bộ lọc. Từ vựng không bị xóa. Có thể bấm Hoàn tác ngay sau khi xóa, trước khi đóng app hoặc xóa tiếp.")
         }
+                if showAssistant {
+                    Divider()
+                    NotebookAssistantView(model: model) {
+                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) { showAssistant = false }
+                    }
+                    .frame(width: 380)
+                    .transition(.move(edge: .trailing).combined(with: .opacity))
+                }
+                }
+                .onChange(of: focus.request) { _, request in
+                    // A citation must land on its meeting even when search or the filter hides it.
+                    guard request != nil else { return }
+                    searchText = ""
+                    sessionFilter = 0
+                    compactDetail = true
+                }
             } else {
                 VocabularyNotebookSectionView()
             }
@@ -422,7 +465,7 @@ private struct SessionRowItem: View {
 
                     Image(systemName: session.audioSource == "Luyện nói với AI" ? "bubble.left.and.bubble.right" : "waveform")
                         .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(isSelected ? TransToolsTheme.accent : Color.secondary)
+                        .foregroundStyle(isSelected ? TransToolsTheme.accent : Color.glassSecondary)
                 }
 
                 // Title & Metadata
@@ -435,7 +478,7 @@ private struct SessionRowItem: View {
                     HStack(spacing: 5) {
                         Text(formattedTime)
                             .font(.system(size: 10))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.glassSecondary)
                             .lineLimit(1)
                             .truncationMode(.tail)
 
@@ -445,7 +488,7 @@ private struct SessionRowItem: View {
 
                         Text(durationText)
                             .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.glassSecondary)
                             .fixedSize(horizontal: true, vertical: false)
 
                         if !session.notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -513,6 +556,9 @@ private struct SessionDetailView: View {
     @State private var exportError = ""
 
     @State private var showActionItemsSheet = false
+    @State private var showMinutesSheet = false
+    @State private var highlightedCaption: Int?
+    @ObservedObject private var focus = NotebookFocus.shared
 
     private var transcriptTitle: some View {
         HStack(spacing: 8) {
@@ -679,7 +725,7 @@ private struct SessionDetailView: View {
                         } label: {
                             Image(systemName: "pencil")
                                 .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(.glassSecondary)
                                 .padding(4)
                         }
                         .buttonStyle(.plain)
@@ -691,13 +737,12 @@ private struct SessionDetailView: View {
 
                 }
                 // Keep actions on a separate row so long titles cannot squeeze button labels.
-                ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 10) {
+                TransToolsFlowLayout(spacing: 10) {
                 if session.audioSource == "Luyện nói với AI" {
                     Button {
                         model.pendingConversationID = session.id
-                        model.selectedDashboardTab = 5
-                    } label: { Label("Tiếp tục trò chuyện", systemImage: "bubble.left.and.bubble.right") }
+                        PanelRouter.open(.tool(.conversation, expanded: true))
+                    } label: { Label("Tiếp tục chat", systemImage: "bubble.left.and.bubble.right") }
                     .buttonStyle(TransToolsActionButtonStyle(prominent: true))
                 }
 
@@ -709,12 +754,20 @@ private struct SessionDetailView: View {
                         HStack(spacing: 5) {
                             Image(systemName: "checklist")
                                 .font(.system(size: 12))
-                            Text("Việc cần làm (AI)")
+                            Text("Việc cần làm")
                                 .font(.system(size: 12, weight: .semibold))
                         }
                     }
                     .buttonStyle(TransToolsActionButtonStyle())
                     .help("Trích xuất việc cần làm (Action Items) từ cuộc họp và thêm vào Nhắc nhở")
+                    Button {
+                        showMinutesSheet = true
+                    } label: {
+                        Label("Biên bản", systemImage: "doc.richtext")
+                    }
+                    .buttonStyle(TransToolsActionButtonStyle())
+                    .disabled(session.captions.isEmpty)
+                    .help("Biên bản theo mẫu (họp nhóm, phỏng vấn, khách hàng, học tập): xuất Markdown, Word, email nháp và tạo lời nhắc")
                     }
                     Button {
                         notesText = model.sessions.first(where: { $0.id == session.id })?.notes ?? session.notes
@@ -729,15 +782,9 @@ private struct SessionDetailView: View {
                         Button("Văn bản (.txt)") { model.exportSessionToTxt(session) }
                         Button("Phụ đề (.srt)") { exportSRT() }
                     } label: { Label("Xuất", systemImage: "square.and.arrow.up") }
-                    .menuStyle(.borderlessButton)
-                    .fixedSize()
-                    .padding(.horizontal, 14).frame(height: 40)
-                    .background(TransToolsTheme.mint, in: RoundedRectangle(cornerRadius: 10))
-                    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(TransToolsTheme.accent.opacity(0.25)))
+                    .menuStyle(TransToolsDropdownMenuStyle())
                 }
-                .fixedSize(horizontal: true, vertical: false)
                 .padding(.vertical, 3)
-                }
                     // Session Metadata Strip
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
@@ -758,6 +805,9 @@ private struct SessionDetailView: View {
             .sheet(isPresented: $showActionItemsSheet) {
                 MeetingActionItemsSheetView(session: session, model: model)
             }
+            .sheet(isPresented: $showMinutesSheet) {
+                MeetingMinutesSheetView(model: model, session: model.sessions.first(where: { $0.id == session.id }) ?? session)
+            }
             .sheet(isPresented: $showNotesSheet) {
                 MeetingNotesSheetView(model: model, session: session, notes: $notesText)
 
@@ -766,6 +816,7 @@ private struct SessionDetailView: View {
 
             // Notes live in a sheet so the transcript keeps its reading space.
             // Content Scroll
+            ScrollViewReader { proxy in
             ScrollView {
                 VStack(spacing: 16) {
                     ViewThatFits(in: .horizontal) {
@@ -799,18 +850,29 @@ private struct SessionDetailView: View {
                         VStack(spacing: 8) {
                             Text(transcriptSearchPending ? "Đang tìm trong bản ghi…" : "Không có câu thoại nào phù hợp.")
                                 .font(.system(size: 12))
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(.glassSecondary)
                                 .padding(.vertical, 30)
                         }
                     } else {
                         LazyVStack(spacing: 10) {
                             ForEach(captionIndices, id: \.self) { index in
                                 NotebookCaptionCard(index: index + 1, item: session.captions[index], displayMode: displayMode, readingSize: readingSize)
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                            .strokeBorder(TransToolsTheme.accent, lineWidth: 2)
+                                            .opacity(highlightedCaption == index ? 1 : 0)
+                                            .allowsHitTesting(false)
+                                    )
+                                    .id(index)
                             }
                         }
                     }
                 }
                 .padding(18)
+            }
+            .task(id: "\(focus.request?.id.uuidString ?? "")-\(session.id)") {
+                await scrollToCitation(proxy)
+            }
             }
         }
         .background(TransToolsTheme.background.opacity(0.78))
@@ -838,6 +900,21 @@ private struct SessionDetailView: View {
             notesText = session.notes
             editableTitle = session.title
         }
+    }
+
+    /// Scrolls to the line a notebook-assistant citation points at and flashes it.
+    private func scrollToCitation(_ proxy: ScrollViewProxy) async {
+        guard let request = focus.request, request.sessionID == session.id,
+              let index = NotebookFocus.captionIndex(for: request.seconds, in: session.captions) else { return }
+        transcriptQuery = ""
+        // Let the full transcript lay out before scrolling into the lazy stack.
+        try? await Task.sleep(for: .milliseconds(180))
+        guard !Task.isCancelled else { return }
+        withAnimation(.easeInOut(duration: 0.25)) { proxy.scrollTo(index, anchor: .center) }
+        highlightedCaption = index
+        try? await Task.sleep(for: .seconds(2.5))
+        guard !Task.isCancelled else { return }
+        withAnimation(.easeOut(duration: 0.4)) { highlightedCaption = nil }
     }
 }
 
@@ -901,7 +978,7 @@ private struct NotebookCaptionCard: View {
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
                     .background(Color.secondary.opacity(0.1))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.glassSecondary)
                     .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
 
                 if tts.isSpeaking && (tts.currentlySpeakingText == item.original || tts.currentlySpeakingText == item.vietnamese) {
@@ -995,13 +1072,12 @@ private struct NotebookCaptionCard: View {
             }
             // Vietnamese Translation
             if displayMode != 1 && !item.vietnamese.isEmpty {
+                // Same left edge and spacing as the original line; the accent colour alone
+                // marks it as the translation.
                 Text(item.vietnamese)
                     .font(.system(size: readingSize, weight: .regular))
                     .lineSpacing(4)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 10)
-                    .background(TransToolsTheme.accent.opacity(0.055), in: RoundedRectangle(cornerRadius: 8))
                     .foregroundStyle(TransToolsTheme.accent)
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
@@ -1060,7 +1136,7 @@ struct MeetingActionItemsSheetView: View {
 
                     Text(session.title)
                         .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.glassSecondary)
                         .lineLimit(1)
                 }
 
@@ -1069,7 +1145,7 @@ struct MeetingActionItemsSheetView: View {
                 Button(action: { dismiss() }) {
                     Image(systemName: "xmark.circle.fill")
                         .font(.system(size: 18))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.glassSecondary)
                 }
                 .buttonStyle(.plain)
             }
@@ -1087,7 +1163,7 @@ struct MeetingActionItemsSheetView: View {
                         .scaleEffect(1.2)
                     Text("Đang phân tích biên bản và trích xuất nhiệm vụ...")
                         .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.glassSecondary)
                     Spacer()
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1099,9 +1175,9 @@ struct MeetingActionItemsSheetView: View {
                         .foregroundStyle(.secondary.opacity(0.6))
                     Text("Chưa tìm thấy đầu việc nào từ cuộc họp")
                         .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.glassSecondary)
 
-                    Button("Phân tích tự động lại") {
+                    Button("Phân tích lại") {
                         Task {
                             await runExtraction()
                         }
@@ -1121,7 +1197,7 @@ struct MeetingActionItemsSheetView: View {
                                 }) {
                                     Image(systemName: item.isCompleted ? "checkmark.circle.fill" : "circle")
                                         .font(.system(size: 16))
-                                        .foregroundStyle(item.isCompleted ? .green : .secondary)
+                                        .foregroundStyle(item.isCompleted ? .green : .glassSecondary)
                                 }
                                 .buttonStyle(.plain)
 
@@ -1133,7 +1209,7 @@ struct MeetingActionItemsSheetView: View {
                                     .layoutPriority(1)
                                     .font(.system(size: 13, weight: item.isCompleted ? .regular : .medium))
                                     .strikethrough(item.isCompleted)
-                                    .foregroundStyle(item.isCompleted ? .secondary : .primary)
+                                    .foregroundStyle(item.isCompleted ? Color.glassSecondary : Color.primary)
 
                                 if !item.assignee.isEmpty {
                                     Text(item.assignee)
@@ -1218,7 +1294,7 @@ struct MeetingActionItemsSheetView: View {
                 Button(action: exportToReminders) {
                     HStack(spacing: 6) {
                         Image(systemName: "calendar.badge.plus")
-                        Text("Xuất vào Nhắc nhở")
+                        Text("Thêm Nhắc nhở")
                     }
                 }
                 .buttonStyle(TransToolsActionButtonStyle(prominent: true))
@@ -1229,7 +1305,7 @@ struct MeetingActionItemsSheetView: View {
             .padding(.vertical, 12)
             .background(TransToolsTheme.mint)
         }
-        .frame(width: 640, height: 500)
+        .transToolsSheetSize(width: 640, height: 500)
         .onAppear {
             Task {
                 await runExtraction()

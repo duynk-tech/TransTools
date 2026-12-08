@@ -1,5 +1,6 @@
 import XCTest
 @testable import TransTools
+@testable import SharedCore
 final class AudioDiskCacheTests: XCTestCase {
     func testEvictsOldAudioAndPreservesUnrelatedFilesAndSymlinks() throws {
         let fm = FileManager.default

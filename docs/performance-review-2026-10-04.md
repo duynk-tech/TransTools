@@ -18,7 +18,6 @@ Phạm vi: luồng nhận diện/ghép văn bản, dịch, trò chuyện, TTS, m
 
 - VieNeu native và Supertonic dùng phiên ONNX ngoài MainActor; router chờ giải phóng bộ xử lý trước khi chuyển mô hình. Giữ ấm tối đa hai phút, có xử lý cảnh báo bộ nhớ.
 - Audio có backpressure, tối đa hai gói chờ phát; xuất WAV theo đoạn ra file tạm, giới hạn 60 MiB.
-- Tách người nói giới hạn audio đợi nạp ở 30 giây và số công việc audio chờ qua semaphore. Chất lượng phân biệt giọng là vấn đề riêng với hiệu năng.
 - Dịch Local không chuyển sang dịch mạng ngầm; kiểm tra ghép stream giữ partial/final dài hơn và xử lý overlap.
 - Quét dung lượng ở task nền. Timer đi dạo được invalidate khi dừng. Hình sprite cố định được nạp một lần.
 - Qwen, SDK và Python đã gỡ trên máy này. Không chạy kiểm thử Qwen bằng cách tải lại.

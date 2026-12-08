@@ -1,3 +1,4 @@
+import SharedCore
 import Foundation
 
 /// Remote metadata cannot change tensor contracts or execute repository code.

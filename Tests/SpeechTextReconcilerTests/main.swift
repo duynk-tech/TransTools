@@ -1,4 +1,29 @@
 func check(_ condition: Bool, _ name: String) { precondition(condition, name); print("PASS: " + name) }
+let committedReview = "We need someone to review the authentication changes and run the integration tests"
+check(SpeechTextReconciler.remainder("We need someone to review the authentication changes and run the integration test. Could you explain?", committed: committedReview) == "Could you explain?", "revised committed last word cannot replay previous clause")
+check(SpeechTextReconciler.remainder("We need someone to review the authentication changes and run the integration test", committed: committedReview) == "", "revised committed clause without new words adds no row")
+check(SpeechTextReconciler.remainder("We need someone to review the authentication changes but deploy a separate feature", committed: committedReview) == nil, "similar opening with unrelated tail remains new speech")
+check(SpeechTextReconciler.replacementTail("Pip I told you not to play with it I only wanted to look", incoming: "Pip I told you not to play with it I can help you wipe it") == "I can help you wipe it", "shared opening cannot erase a different spoken tail")
+check(SpeechTextReconciler.replacementTail("Pip I told you not to play with it I only wanna see the monkey", incoming: "Pip I told you not to play with it I only want to see the monkey picture") == nil, "shared opening still allows a related recognition correction")
+check(SpeechTextReconciler.keepLongerPartial("Please keep the ticket safe", incoming: "ticket safe until tomorrow", final: false) == "Please keep the ticket safe until tomorrow", "two-word rolling overlap preserves earlier words")
+let rollingCommitted = "I only wanted to look."
+let rollingTail = SpeechTextReconciler.remainder("I only wanted to look. I only wanted to fix it.", committed: rollingCommitted)!
+check(SpeechTextReconciler.beginsNewUtterance("I can help you wipe it", incoming: rollingTail), "new tail after committed prefix must preserve previous live sentence")
+check(SpeechTextReconciler.keepLongerPartial("Lily can I see the ticket you may only look", incoming: "you may only look do not play with it", final: false) == "Lily can I see the ticket you may only look do not play with it", "rolling tail cannot erase recognized sentence prefix")
+check(SpeechTextReconciler.beginsNewUtterance("I remember", incoming: "Lily can I see the ticket"), "short recognized sentence cannot be replaced by next utterance")
+check(!SpeechTextReconciler.beginsNewUtterance("Put put the", incoming: "Pip put the ticket down"), "short misheard opening can still be corrected")
+check(SpeechTextReconciler.beginsNewUtterance("You may only look do not play with it", incoming: "I only want to see the monkey picture"), "rolling hypothesis starts a new sentence without final")
+check(!SpeechTextReconciler.beginsNewUtterance("I only wanna see the monkey", incoming: "I only want to see the monkey picture"), "same sentence correction stays in its row")
+check(!SpeechTextReconciler.beginsNewUtterance("Lily can I see the ticket you may only look", incoming: "you may only look do not play with it"), "recognition tail keeps existing context")
+let timedSample: [(String, Double, Double)] = [("I", 10, 10.2), ("only", 10.3, 10.6), ("wanted", 10.7, 11), ("to", 11.1, 11.3), ("look", 11.4, 11.8), ("I", 12.5, 12.7), ("only", 12.8, 13), ("wanted", 13.1, 13.5), ("to", 13.6, 13.8), ("fix", 13.9, 14.2), ("it", 14.3, 14.5)]
+let unpunctuated = "I only wanted to look I only wanted to fix it"
+check(CaptionSegmenter.chunks(unpunctuated, raw: unpunctuated, segments: timedSample) == ["I only wanted to look", "I only wanted to fix it"], "pause separates sentences without punctuation")
+check(CaptionSegmenter.chunks("I only wanted to fix it", raw: unpunctuated, segments: timedSample) == ["I only wanted to fix it"], "committed prefix excluded from pause splitting")
+check(SpeechTextReconciler.remainder("I only wanted to look. I only wanted to fix it.", segments: timedSample, through: 11.8) == "I only wanted to fix it.", "repeated phrase preserves new sentence by audio time")
+check(SpeechTextReconciler.remainder("I only wanted to look.", segments: Array(timedSample.prefix(5)), through: 11.8) == "", "replay-only result cannot overwrite existing caption")
+check(SpeechTextReconciler.remainder("I only wanted to look.", segments: Array(timedSample.prefix(5)), through: 9) == "I only wanted to look.", "new audio words are retained")
+check(SpeechTextReconciler.endTime(ofPrefix: "I only wanted to look.", in: "I only wanted to look. I only wanted to fix it.", segments: timedSample) == 11.8, "sentence commit uses last spoken word")
+check(SpeechTextReconciler.remainder("Corrected words. I only wanted to fix it.", segments: [("Corrected",10,10.6),("words",10.7,11.8)] + Array(timedSample.suffix(6)), through: 11.8) == "I only wanted to fix it.", "earlier ASR correction does not reset committed boundary")
 check(SpeechTextReconciler.removingOverlap("project today and tomorrow", after: "We discuss the project today") == "and tomorrow", "rotation overlap")
 check(SpeechTextReconciler.removingOverlap("New topic now", after: "We discuss the project today") == "New topic now", "new words preserved")
 check(SpeechTextReconciler.removingOverlap("Hello, WORLD! next", after: "hello world") == "next", "punctuation overlap")
@@ -23,3 +48,28 @@ check(CaptionSegmenter.chunks("Dr. Smith will join us today.").count == 1, "abbr
 let chineseText = String(repeating: "中文", count: 200)
 check(CaptionSegmenter.chunks(chineseText).joined() == chineseText, "CJK characters preserved")
 check(CaptionSegmenter.chunks("First sentence. Second sentence. Still speaking").last == "Still speaking", "unfinished tail retained")
+
+check(SpeechTextReconciler.canPublishTranslation(source: "We meet today", current: "We meet today after lunch"), "growing source preserves completed translation")
+check(!SpeechTextReconciler.canPublishTranslation(source: "We meet today", current: "We meet tomorrow"), "corrected source rejects obsolete translation")
+check(!SpeechTextReconciler.canPublishTranslation(source: "We need a car", current: "We need a carpet"), "partial word is not a stable prefix")
+let meetingChunks = CaptionSegmenter.chunks(longText, characterLimit: 120, wordLimit: 22)
+check(meetingChunks.joined(separator: " ") == longText && meetingChunks.allSatisfy { SpeechTextReconciler.words($0).count <= 22 }, "short meeting clauses preserve every word")
+
+// Subtitle layout (spec FR-005): split by displayed width so a caption fits three lines,
+// not by word count, without losing or duplicating words.
+let layout = SubtitleLineLayout(charactersPerLine: 52, maximumLines: 3)
+check(layout.widthLimit == 156, "three default lines hold 156 columns")
+let manyShortWords = Array(repeating: "ok", count: 30).joined(separator: " ")
+check(CaptionSegmenter.chunks(manyShortWords, layout: layout) == [manyShortWords], "short words within three lines stay one caption")
+let longEnglish = Array(repeating: "meeting", count: 60).joined(separator: " ")
+let laidOut = CaptionSegmenter.chunks(longEnglish, layout: layout)
+check(laidOut.count >= 3 && laidOut.allSatisfy { SubtitleLineLayout.displayWidth($0) <= 156 }, "long English fits three lines per caption")
+check(laidOut.joined(separator: " ") == longEnglish, "layout split keeps every word once")
+let vietnamese = "Chúng ta cần rà soát lại toàn bộ phần xác thực người dùng, sau đó chạy kiểm thử tích hợp cho mọi dịch vụ liên quan, rồi báo lại kết quả cho cả nhóm trước buổi họp chiều thứ Sáu tuần này nhé"
+let viChunks = CaptionSegmenter.chunks(vietnamese, layout: layout)
+check(viChunks.count >= 2 && viChunks.allSatisfy { SubtitleLineLayout.displayWidth($0) <= 156 }, "Vietnamese caption fits three lines")
+check(viChunks.first?.hasSuffix(",") == true, "Vietnamese splits at a comma")
+check(viChunks.joined(separator: " ") == vietnamese, "Vietnamese diacritics and words preserved")
+let wideText = String(repeating: "中文", count: 120)
+check(CaptionSegmenter.chunks(wideText, layout: layout).allSatisfy { SubtitleLineLayout.displayWidth($0) <= 156 }, "wide CJK characters count double")
+check(SubtitleLineLayout.displayWidth("中a") == 3, "display width counts CJK as two columns")

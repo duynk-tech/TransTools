@@ -1,3 +1,4 @@
+import SharedCore
 import SwiftUI
 
 /// Each provider loads its own catalog without changing the active translation engine.
@@ -16,18 +17,17 @@ struct ProviderModelSettingsView: View {
                 Text("Model").font(.callout.weight(.semibold))
                 if catalog.isEmpty {
                     Text(selected.isEmpty ? "Chưa chọn model" : selected)
-                        .foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+                        .foregroundStyle(.glassSecondary).frame(maxWidth: .infinity, alignment: .leading)
                 } else {
-                    Picker("Model", selection: Binding(get: { selected }, set: { value in
+                    TransToolsPickerMenu(title: "Model", selection: Binding(get: { selected }, set: { value in
                         selected = value
                         model.updateModelName(value, for: provider)
-                    })) {
+                    }), current: selected.isEmpty ? "Chọn model" : (catalog.contains(selected) ? selected : "\(selected) · chưa xác nhận"), fill: true) {
                         if !catalog.contains(selected) {
                             Text(selected.isEmpty ? "Chọn model" : "\(selected) · chưa xác nhận").tag(selected)
                         }
                         ForEach(catalog, id: \.self) { Text($0).tag($0) }
                     }
-                    .labelsHidden().controlSize(.large).frame(maxWidth: .infinity)
                 }
                 Button { Task { await reload() } } label: {
                     Image(systemName: "arrow.clockwise").frame(width: 18)
@@ -36,14 +36,14 @@ struct ProviderModelSettingsView: View {
                 .help("Tải lại danh sách mô hình").accessibilityLabel("Tải lại danh sách mô hình")
             }
             if !message.isEmpty {
-                Text(message).font(.caption).foregroundStyle(.secondary)
+                Text(message).font(.caption).foregroundStyle(.glassSecondary)
             }
             if fetched && !catalog.contains(selected) {
                 Label("Model đã lưu không có trong danh sách mới. Hãy chọn model khả dụng.", systemImage: "exclamationmark.triangle")
                     .font(.caption).foregroundStyle(.orange)
             }
             Text("Danh sách lấy từ \(provider.shortName), chỉ gồm model hỗ trợ văn bản. Lựa chọn được lưu riêng cho nhà cung cấp này.")
-                .font(.caption).foregroundStyle(.secondary)
+                .font(.caption).foregroundStyle(.glassSecondary)
         }
         .task {
             selected = UserDefaults.standard.string(forKey: "AIModel_\(provider.rawValue)") ?? provider.defaultModel

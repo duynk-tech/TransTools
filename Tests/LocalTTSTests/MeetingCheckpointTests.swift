@@ -1,5 +1,6 @@
 import XCTest
 @testable import TransTools
+@testable import SharedCore
 
 final class MeetingCheckpointTests: XCTestCase {
     private func session(id: UUID = UUID(), rows: [CaptionRecord]? = nil) -> MeetingSession {
@@ -109,6 +110,40 @@ final class MeetingCheckpointTests: XCTestCase {
         next.captions.append(CaptionRecord(id: UUID(), start: 4, end: 5, original: "Next", vietnamese: ""))
         try await MeetingCheckpointStore().write(next, to: url)
         XCTAssertEqual(try MeetingCheckpointStore.load(from: url), next)
+    }
+
+    func testJournalAndRecoveryKeepStreamFields() async throws {
+        let url = try temporaryURL()
+        let partner = CaptionRecord(id: UUID(), start: 0, end: 2, original: "Hello", vietnamese: "Xin chào",
+            streamRole: .partner)
+        var original = session(rows: [partner])
+        original.streams = [.defaults(for: .partner), .defaults(for: .me)]
+        let store = MeetingCheckpointStore()
+        try await store.write(original, to: url)
+        var updated = original
+        updated.captions.append(CaptionRecord(id: UUID(), start: 2.5, end: 4, original: "Chào anh",
+            vietnamese: "Hi", streamRole: .me, echoSuspected: true))
+        try await store.write(updated, to: url)
+        let recovered = try XCTUnwrap(MeetingCheckpointStore.load(from: url))
+        XCTAssertEqual(recovered, updated)
+        XCTAssertEqual(recovered.captions.map(\.streamRole), [.partner, .me])
+        XCTAssertEqual(recovered.captions[1].echoSuspected, true)
+        XCTAssertEqual(recovered.streams?.map(\.role), [.partner, .me])
+    }
+
+    func testRecoveryMergeKeepsStreamFieldsAndStreams() {
+        let id = UUID()
+        let savedRow = CaptionRecord(id: id, start: 0, end: 2, original: "Hello", vietnamese: "Xin chào",
+            sourceRevision: 1, streamRole: .partner)
+        let incoming = CaptionRecord(id: id, start: 0, end: 3, original: "Hello", vietnamese: "", sourceRevision: 1,
+            streamRole: .partner, latency: CaptionLatency(speechStartAt: 0, speechEndAt: 3))
+        var saved = session(rows: [savedRow])
+        saved.streams = [.defaults(for: .partner)]
+        let result = MeetingCheckpointStore.merging(session(id: saved.id, rows: [incoming]), into: [saved])
+        XCTAssertEqual(result[0].captions[0].streamRole, .partner)
+        XCTAssertEqual(result[0].captions[0].latency?.speechEndAt, 3)
+        XCTAssertEqual(result[0].captions[0].vietnamese, "Xin chào")
+        XCTAssertEqual(result[0].streams?.map(\.role), [.partner])
     }
 
     func testMalformedCommittedJournalCannotBeOverwritten() async throws {

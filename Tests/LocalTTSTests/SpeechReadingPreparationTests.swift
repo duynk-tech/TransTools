@@ -1,5 +1,6 @@
 import XCTest
 @testable import TransTools
+@testable import SharedCore
 final class SpeechReadingPreparationTests: XCTestCase {
     func testOnlyTokenRangesChange() throws {
         let source = "Chương IV: ngày 20/10/2026, tỷ lệ 1:2 đạt 50%. Giữ nguyên câu này!"

@@ -1,5 +1,7 @@
 # Dịch phụ đề cuộc họp bằng Apple local
 
+> Cập nhật 07/12/2026: cuộc họp nay chạy qua luồng xử lý riêng cho từng nguồn và có thêm luồng micro; xem [Cuộc họp hai luồng Anh – Việt](realtime-en-vi-meeting.md).
+
 Ngày kiểm tra: 03/10/2026. Máy hiện tại đã cài các cặp en/ja/zh/ko → vi. Chọn Apple Translate và lưu lựa chọn rõ ràng để không bị cơ chế tự ưu tiên key AI đổi sang Gemini khi khởi động.
 
 ## Thay đổi

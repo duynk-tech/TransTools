@@ -1,6 +1,7 @@
 import XCTest
 import CryptoKit
 @testable import TransTools
+@testable import SharedCore
 
 final class ModelDownloadManagerTests: XCTestCase {
     func testVerifiedAtomicReplacementAndCorruptSourcePreservesInstalledFile() async throws {

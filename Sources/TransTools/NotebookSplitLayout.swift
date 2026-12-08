@@ -1,3 +1,4 @@
+import SharedCore
 import SwiftUI
 
 /// Retains a resizable split at desktop widths and a back stack when space is limited.

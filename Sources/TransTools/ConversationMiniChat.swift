@@ -1,3 +1,4 @@
+import SharedCore
 import SwiftUI
 import AppKit
 
@@ -98,8 +99,8 @@ private struct ConversationMiniChatView: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(MascotIdentity.name).font(.system(size: 14, weight: .semibold))
                     HStack(spacing: 5) {
-                        Circle().fill(conversation.active ? TransToolsTheme.accent : .secondary).frame(width: 5, height: 5)
-                        Text(stateLabel).font(.system(size: 11)).foregroundStyle(.secondary)
+                        Circle().fill(conversation.active ? TransToolsTheme.accent : .glassSecondary).frame(width: 5, height: 5)
+                        Text(stateLabel).font(.system(size: 11)).foregroundStyle(.glassSecondary)
                     }
                 }
                 Spacer()
@@ -121,11 +122,11 @@ private struct ConversationMiniChatView: View {
                         if !conversation.draft.isEmpty {
                             HStack {
                                 Spacer(minLength: 36)
-                                Text(conversation.draft).font(.system(size: 13)).foregroundStyle(.secondary)
+                                Text(conversation.draft).font(.system(size: 13)).foregroundStyle(.glassSecondary)
                                     .padding(10).background(TransToolsTheme.mint, in: RoundedRectangle(cornerRadius: 12))
                             }
                         }
-                        if conversation.waiting && !tts.isSpeaking { Text("Đang chuẩn bị câu trả lời…").font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading) }
+                        if conversation.waiting && !tts.isSpeaking { Text("Đang chuẩn bị câu trả lời…").font(.caption).foregroundStyle(.glassSecondary).frame(maxWidth: .infinity, alignment: .leading) }
                         Color.clear.frame(height: 1).id("bottom")
                     }.padding(12)
                 }
@@ -136,6 +137,9 @@ private struct ConversationMiniChatView: View {
             }.background(TransToolsTheme.mint.opacity(0.45))
             Divider()
             VStack(alignment: .leading, spacing: 8) {
+                if let action = conversation.pendingAction {
+                    ConversationPendingActionCard(action: action) { conversation.resolvePendingAction($0) }
+                }
                 HStack {
                     if conversation.active {
                         if !conversation.waiting {
@@ -145,11 +149,11 @@ private struct ConversationMiniChatView: View {
                         }
                         Spacer()
                         Button("Kết thúc", role: .destructive) { conversation.stop() }.buttonStyle(TransToolsActionButtonStyle(height: 32))
-                    } else { Text("Buổi trò chuyện đã dừng.").font(.caption).foregroundStyle(.secondary); Spacer() }
+                    } else { Text("Buổi trò chuyện đã dừng.").font(.caption).foregroundStyle(.glassSecondary); Spacer() }
                 }
                 Text(ConversationMiniChatStatus.footer(active: conversation.active,
                     usesMicrophone: conversation.usesMicrophone))
-                    .font(.system(size: 10)).foregroundStyle(.secondary)
+                    .font(.system(size: 10)).foregroundStyle(.glassSecondary)
             }.padding(12).background(TransToolsTheme.background)
         }
         .background(TransToolsTheme.background)
@@ -164,10 +168,11 @@ private struct ConversationMiniChatView: View {
             if user { Spacer(minLength: 36) }
             VStack(alignment: .leading, spacing: 6) {
                 Text(user ? "Bạn" : MascotIdentity.name).font(.system(size: 10, weight: .semibold)).foregroundStyle(TransToolsTheme.accent)
-                Text(turn.text).font(.system(size: 13)).lineSpacing(3).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                StreamingText(text: turn.text,
+                              isStreaming: turn.speaker != "Bạn" && conversation.waiting && turn.id == conversation.turns.last?.id)
                 if showTranslation, let translation = turn.translation, !translation.isEmpty {
                     Divider().overlay(TransToolsTheme.accent.opacity(0.12))
-                    Text(translation).font(.system(size: 11)).lineSpacing(2).foregroundStyle(.secondary).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    Text(translation).font(.system(size: 11)).lineSpacing(2).foregroundStyle(.glassSecondary).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                 }
             }.padding(11).background(user ? TransToolsTheme.mint : Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 14))
                 .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(TransToolsTheme.accent.opacity(user ? 0.20 : 0.10), lineWidth: 1))

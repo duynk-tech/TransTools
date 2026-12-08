@@ -9,4 +9,6 @@
 - Chọn model AI từ danh sách nhà cung cấp; quản lý dung lượng mô hình và cache trong Lưu trữ & Dữ liệu.
 - Cải thiện ghép stream, nhịp dịch theo ngữ cảnh, giới hạn cache audio và vòng đời mascot khi ẩn.
 
-Tách người nói có thể thiếu hoặc sai nhãn với giọng chồng, câu ngắn hoặc tiếng vọng. TTS không thay thế bản ghi tham chiếu cho bài học âm cơ bản. Bản build ký ad hoc, chưa notarize; kiểm thử chủ yếu trên Apple Silicon.
+TTS không thay thế bản ghi tham chiếu cho bài học âm cơ bản. Bản build ký ad hoc, chưa notarize; kiểm thử chủ yếu trên Apple Silicon.
+
+Cập nhật phạm vi 05/10/2026: đã bỏ tính năng tách người nói theo yêu cầu; nội dung bản phát hành cũ không đại diện cho tính năng hiện tại.

@@ -1,6 +1,7 @@
 import XCTest
 import AVFoundation
 @testable import TransTools
+@testable import SharedCore
 
 final class MP3AudioExporterTests: XCTestCase {
     func testOfflineWAVBecomesPlayableMP3() async throws {

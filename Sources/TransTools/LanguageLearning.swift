@@ -1,3 +1,4 @@
+import SharedCore
 import SwiftUI
 import AppKit
 import AVFoundation
@@ -428,12 +429,12 @@ struct LanguageLearningDashboardView: View {
         VStack(spacing: 0) {
             // Top Secondary Sub-Navigation Bar
             subNavigationBar
-                .padding(.horizontal, 24)
+                .padding(.horizontal, TransToolsLayout.page)
                 .padding(.top, 14)
                 .padding(.bottom, 12)
-                .background(TransToolsTheme.background)
 
-            Divider()
+            // On glass: no opaque band behind the tabs, a soft hairline below (ui-guidelines §3).
+            PanelHairline()
 
             // Chat and Letter Learning own their viewport layout so controls remain fully visible
             if selectedSubTab == 5 {
@@ -477,7 +478,7 @@ struct LanguageLearningDashboardView: View {
                             )
                         }
                     }
-                    .padding(24)
+                    .padding(TransToolsLayout.page)
                     .frame(maxWidth: .infinity, alignment: .topLeading)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -514,7 +515,7 @@ struct LanguageLearningDashboardView: View {
                 }
             } label: {
                 Text("\(manager.selectedLanguage.flag)  \(manager.selectedLanguage.displayName)")
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.system(size: 13, weight: .bold, design: .rounded))
                     .foregroundStyle(TransToolsTheme.accent)
                     .lineLimit(1)
             }
@@ -522,78 +523,80 @@ struct LanguageLearningDashboardView: View {
             .menuIndicator(.visible)
             .fixedSize(horizontal: true, vertical: false)
             .padding(.horizontal, 12)
-            .padding(.vertical, 9)
-            .background(TransToolsTheme.accent.opacity(0.06), in: RoundedRectangle(cornerRadius: 11))
-            .overlay(RoundedRectangle(cornerRadius: 11).strokeBorder(TransToolsTheme.accent.opacity(0.3), lineWidth: 1))
+            .padding(.vertical, 8)
+            .background(TransToolsTheme.accent.opacity(0.10), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(TransToolsTheme.accent.opacity(0.32), lineWidth: 1))
             .accessibilityLabel("Chọn ngôn ngữ: \(manager.selectedLanguage.displayName)")
 
-            // Sub-tabs segment
-            ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 4) {
-                subTabButton(index: 0, title: "Hôm nay", icon: "sun.max.fill", badge: manager.dueTodayCount > 0 ? "\(manager.dueTodayCount)" : nil)
-                subTabButton(index: 5, title: "Chữ & Viết", icon: "pencil.tip", badge: nil)
-                subTabButton(index: 1, title: "Từ vựng của tôi", icon: "character.book.closed.fill", badge: "\(vocabManager.items.filter { $0.language == manager.selectedLanguage.rawValue }.count)")
-                subTabButton(index: 2, title: "Luyện giao tiếp", icon: "bubble.left.and.text.bubble.right.fill", badge: nil)
+            // Sub-tabs: all tabs plus the daily-target pill when they fit (the expanded tool
+            // panel can be 720 pt wide); otherwise the tabs scroll and the pill is left out.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 6) {
+                    subTabs
+                    Spacer(minLength: 8)
+                    TransToolsStudioBadge(
+                        title: "\(manager.dailyMinutes) phút/ngày",
+                        icon: "clock.badge.checkmark",
+                        tint: TransToolsTheme.accent
+                    )
+                }
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) { subTabs }
+                }
             }
-
-            }
-            Menu {
-                Button("Tiến bộ", systemImage: "chart.line.uptrend.xyaxis") { selectedSubTab = 3 }
-                Button("Mục tiêu", systemImage: "target") { selectedSubTab = 4 }
-            } label: {
-                Label("Thêm", systemImage: "ellipsis.circle")
-                    .font(.system(size: 12, weight: .semibold))
-                    .padding(.horizontal, 12).padding(.vertical, 9)
-            }
-            .menuStyle(.borderlessButton).fixedSize()
-            Spacer(minLength: 0)
-
-            // Daily Target Pill
-            HStack(spacing: 5) {
-                Image(systemName: "clock.badge.checkmark")
-                    .font(.system(size: 11))
-                    .foregroundStyle(TransToolsTheme.accent)
-                Text("\(manager.dailyMinutes) phút/ngày")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(.secondary)
-            }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 5)
-            .background(TransToolsTheme.accent.opacity(0.08))
-            .clipShape(Capsule())
         }
     }
 
+    @ViewBuilder
+    private var subTabs: some View {
+        subTabButton(index: 0, title: "Hôm nay", icon: "sun.max.fill", badge: manager.dueTodayCount > 0 ? "\(manager.dueTodayCount)" : nil)
+        subTabButton(index: 5, title: "Chữ & Viết", icon: "pencil.tip", badge: nil)
+        subTabButton(index: 1, title: "Từ vựng của tôi", icon: "character.book.closed.fill", badge: "\(vocabManager.items.filter { $0.language == manager.selectedLanguage.rawValue }.count)")
+        subTabButton(index: 2, title: "Luyện giao tiếp", icon: "bubble.left.and.text.bubble.right.fill", badge: nil)
+        subTabButton(index: 3, title: "Tiến bộ", icon: "chart.line.uptrend.xyaxis", badge: nil)
+        subTabButton(index: 4, title: "Mục tiêu", icon: "target", badge: nil)
+    }
+
     private func subTabButton(index: Int, title: String, icon: String, badge: String?) -> some View {
-        Button {
-            withAnimation(.easeInOut(duration: 0.15)) {
+        let selected = selectedSubTab == index
+        return Button {
+            withAnimation(.easeInOut(duration: 0.16)) {
                 selectedSubTab = index
             }
         } label: {
             HStack(spacing: 7) {
                 Image(systemName: icon)
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.system(size: 12, weight: .bold))
                 Text(title)
-                    .font(.system(size: 13, weight: selectedSubTab == index ? .bold : .medium))
+                    .font(.system(size: 12.5, weight: selected ? .bold : .semibold))
 
                 if let badge = badge {
                     Text(badge)
-                        .font(.system(size: 10, weight: .bold))
+                        .font(.system(size: 10, weight: .bold, design: .rounded))
                         .padding(.horizontal, 6)
                         .padding(.vertical, 1.5)
-                        .background(selectedSubTab == index ? TransToolsTheme.accent : Color.secondary.opacity(0.18))
-                        .foregroundStyle(selectedSubTab == index ? .white : .secondary)
+                        .background(selected ? Color.white.opacity(0.24) : TransToolsTheme.accent.opacity(0.16))
+                        .foregroundStyle(selected ? .white : TransToolsTheme.accent)
                         .clipShape(Capsule())
                 }
             }
-            .padding(.horizontal, 14)
+            .padding(.horizontal, 13)
             .padding(.vertical, 8)
-            .background(selectedSubTab == index ? Color.primary.opacity(0.09) : Color.clear)
-            .foregroundStyle(selectedSubTab == index ? Color.primary : Color.secondary)
-            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .background(
+                selected
+                    ? AnyShapeStyle(TransToolsTheme.accentGradient)
+                    : AnyShapeStyle(Color(nsColor: .controlBackgroundColor)),
+                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+            )
+            .foregroundStyle(selected ? Color.white : Color.primary)
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(TransToolsTheme.accent.opacity(selected ? 0.5 : 0.16), lineWidth: 1)
+            )
+            .shadow(color: selected ? TransToolsTheme.accent.opacity(0.20) : .clear, radius: 5, y: 2)
         }
         .buttonStyle(.plain)
-        .accessibilityAddTraits(selectedSubTab == index ? .isSelected : [])
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
@@ -620,7 +623,7 @@ struct TodayRoutineView: View {
 
                         Text("• \(manager.selectedGoal.title)")
                             .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.glassSecondary)
                     }
 
                     Text("Vòng học hằng ngày: Ôn từ đến hạn → Nghe 1 câu → Luyện 1 tình huống")
@@ -629,7 +632,7 @@ struct TodayRoutineView: View {
 
                     Text("Học từ ngữ cảnh thật của bạn. Không cần key AI vẫn hoàn thành trọn vẹn vòng học.")
                         .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.glassSecondary)
                 }
 
                 Spacer()
@@ -665,6 +668,15 @@ struct TodayRoutineView: View {
             AdaptiveLearningCard(manager: manager)
             LearningApplicationCard(model: model, manager: manager)
 
+            let todaySentence = manager.getSentenceOfTheDay()
+            ShadowingPracticeCard(
+                language: manager.selectedLanguage,
+                defaultSentence: todaySentence.originalText,
+                defaultReading: todaySentence.reading,
+                defaultTranslation: todaySentence.vietnameseMeaning,
+                allowCustomInput: true
+            )
+
             // A curated reference remains available alongside adaptive practice.
             DisclosureGroup("Câu mẫu có sẵn") { listeningCard }
 
@@ -674,6 +686,9 @@ struct TodayRoutineView: View {
     }
 
     // SRS Spaced Repetition Card
+    private var hasVocabularyForSelectedLanguage: Bool {
+        vocabManager.items.contains { $0.language == manager.selectedLanguage.rawValue }
+    }
     private var srsCard: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
@@ -696,7 +711,7 @@ struct TodayRoutineView: View {
                         .foregroundStyle(Color.orange)
                         .clipShape(Capsule())
                 } else {
-                    Text(vocabManager.items.isEmpty ? "Bắt đầu với từ đầu tiên" : "Đã ôn đủ hôm nay 🎉")
+                    Text(!hasVocabularyForSelectedLanguage ? "Bắt đầu với từ đầu tiên" : "Đã ôn đủ hôm nay 🎉")
                         .font(.system(size: 11, weight: .bold))
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3)
@@ -706,30 +721,21 @@ struct TodayRoutineView: View {
                 }
             }
 
-            if vocabManager.items.isEmpty {
+            if !hasVocabularyForSelectedLanguage {
                 // Empty state: offer to seed starter vocabulary
                 VStack(spacing: 10) {
-                    Text("Sổ từ vựng của bạn chưa có từ nào. Bạn có thể tự lưu từ khi dịch/họp hoặc bắt đầu ngay với bộ từ thiết yếu.")
+                    Text("Bạn chưa lưu từ nào cho \(manager.selectedLanguage.displayName). Hãy lưu từ khi dịch/họp hoặc bắt đầu với bộ từ thiết yếu.")
                         .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.glassSecondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
 
                     HStack {
                         Button {
                             manager.seedStarterVocabulary()
                         } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: "plus.circle.fill")
-                                Text("Nạp bộ từ khởi đầu cho \(manager.selectedLanguage.displayName)")
-                            }
-                            .font(.system(size: 12, weight: .semibold))
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 7)
-                            .background(TransToolsTheme.accent)
-                            .foregroundStyle(.white)
-                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            Label("Nạp bộ từ khởi đầu cho \(manager.selectedLanguage.displayName)", systemImage: "plus.circle.fill")
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(TransToolsActionButtonStyle(prominent: true))
 
                         Spacer()
                     }
@@ -743,7 +749,7 @@ struct TodayRoutineView: View {
                              ? "Có \(manager.dueTodayCount) từ vựng cần bạn nhớ lại hôm nay để củng cố trí nhớ dài hạn."
                              : "Tuyệt vời! Toàn bộ từ vựng đã được ôn tập đúng hạn. Bạn có thể ôn lại bất kỳ lúc nào.")
                             .font(.system(size: 11.5))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.glassSecondary)
                     }
 
                     Spacer()
@@ -751,19 +757,9 @@ struct TodayRoutineView: View {
                     Button {
                         onStartSRS()
                     } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "play.fill")
-                                .font(.system(size: 11))
-                            Text(manager.dueTodayCount > 0 ? "Ôn tập ngay (\(manager.dueTodayCount) thẻ)" : "Luyện thẻ tự do")
-                                .font(.system(size: 12, weight: .bold))
-                        }
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 8)
-                        .background(TransToolsTheme.accent)
-                        .foregroundStyle(.white)
-                        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                        Label(manager.dueTodayCount > 0 ? "Ôn tập ngay (\(manager.dueTodayCount) thẻ)" : "Luyện thẻ tự do", systemImage: "play.fill")
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(TransToolsActionButtonStyle(prominent: true))
                 }
             }
         }
@@ -795,7 +791,7 @@ struct TodayRoutineView: View {
 
                 Text(manager.selectedLanguage.displayName)
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.glassSecondary)
             }
 
             VStack(alignment: .leading, spacing: 8) {
@@ -814,7 +810,7 @@ struct TodayRoutineView: View {
                 // Vietnamese Translation
                 Text("“\(sentence.vietnameseMeaning)”")
                     .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.glassSecondary)
 
                 // Note
                 Text("💡 Ngữ cảnh: \(sentence.contextNote)")
@@ -857,7 +853,7 @@ struct TodayRoutineView: View {
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
                     .background(Color.secondary.opacity(0.1))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.glassSecondary)
                     .clipShape(Capsule())
                 }
                 .buttonStyle(.plain)
@@ -937,7 +933,7 @@ struct TodayRoutineView: View {
 
                     Text(item.description)
                         .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.glassSecondary)
 
                     Divider().padding(.vertical, 2)
 
@@ -945,7 +941,7 @@ struct TodayRoutineView: View {
                         HStack(alignment: .top, spacing: 8) {
                             Text(dlg.speaker)
                                 .font(.system(size: 11, weight: .bold))
-                                .foregroundStyle(dlg.speaker == "Bạn" ? TransToolsTheme.accent : .secondary)
+                                .foregroundStyle(dlg.speaker == "Bạn" ? TransToolsTheme.accent : .glassSecondary)
                                 .frame(width: 50, alignment: .leading)
 
                             VStack(alignment: .leading, spacing: 2) {
@@ -954,7 +950,7 @@ struct TodayRoutineView: View {
 
                                 Text(dlg.translation)
                                     .font(.system(size: 11))
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(.glassSecondary)
                             }
 
                             Spacer()
@@ -964,7 +960,7 @@ struct TodayRoutineView: View {
                             } label: {
                                 Image(systemName: "speaker.wave.2")
                                     .font(.system(size: 10))
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(.glassSecondary)
                             }
                             .buttonStyle(.plain)
                         }
@@ -1035,7 +1031,7 @@ struct MyVocabularyLearningView: View {
                         .font(.system(size: 16, weight: .bold))
                     Text("Lưu từ bản dịch, cuộc họp hoặc nhập thủ công kèm câu gốc ngữ cảnh.")
                         .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.glassSecondary)
                 }
 
                 Spacer()
@@ -1044,18 +1040,9 @@ struct MyVocabularyLearningView: View {
                 Button {
                     onStartSRS()
                 } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "sparkles.rectangle.stack.fill")
-                        Text("Ôn Flashcard (\(manager.dueTodayCount))")
-                    }
-                    .font(.system(size: 11.5, weight: .bold))
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .background(TransToolsTheme.accent)
-                    .foregroundStyle(.white)
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    Label("Ôn Flashcard (\(manager.dueTodayCount))", systemImage: "sparkles.rectangle.stack.fill")
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(TransToolsActionButtonStyle(prominent: true))
 
                 // Add Word Button
                 Button {
@@ -1081,7 +1068,7 @@ struct MyVocabularyLearningView: View {
                 HStack(spacing: 6) {
                     Image(systemName: "magnifyingglass")
                         .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.glassSecondary)
                     TextField("Tìm từ, nghĩa, phát âm...", text: $searchText)
                         .textFieldStyle(.plain)
                         .font(.system(size: 12))
@@ -1115,7 +1102,7 @@ struct MyVocabularyLearningView: View {
                         .foregroundStyle(.secondary.opacity(0.3))
                     Text("Không tìm thấy từ vựng phù hợp")
                         .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.glassSecondary)
                     if vocabManager.items.isEmpty {
                         Button {
                             manager.seedStarterVocabulary()
@@ -1185,7 +1172,7 @@ struct VocabularyCardRow: View {
                     Text("“\(item.context)”")
                         .font(.system(size: 11, design: .serif))
                         .italic()
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.glassSecondary)
                         .lineLimit(2)
                 }
             }
@@ -1196,7 +1183,7 @@ struct VocabularyCardRow: View {
             VStack(alignment: .trailing, spacing: 2) {
                 Text("Khoảng ôn: \(item.interval) ngày")
                     .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.glassSecondary)
                 Text("Lần ôn: \(item.repetition)")
                     .font(.system(size: 10))
                     .foregroundStyle(.secondary.opacity(0.8))
@@ -1220,7 +1207,7 @@ struct VocabularyCardRow: View {
             } label: {
                 Image(systemName: item.isMastered ? "checkmark.circle.fill" : "circle")
                     .font(.system(size: 14))
-                    .foregroundStyle(item.isMastered ? .green : .secondary)
+                    .foregroundStyle(item.isMastered ? .green : .glassSecondary)
             }
             .buttonStyle(.plain)
 
@@ -1323,9 +1310,16 @@ struct AddWordSheetView: View {
 
 // MARK: - 3. Luyện Giao Tiếp (Communication Practice View)
 
+private struct ShadowingDialogueSelection: Identifiable {
+    let id = UUID()
+    let language: LearningLanguage
+    let dialogue: ScenarioDialogue
+}
+
 struct CommunicationPracticeView: View {
     @ObservedObject var manager: LanguageLearningManager
     @ObservedObject var vocabManager: VocabularyManager
+    @State private var shadowingSelection: ShadowingDialogueSelection?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -1335,7 +1329,7 @@ struct CommunicationPracticeView: View {
                     .font(.system(size: 16, weight: .bold))
                 Text("Thực hành theo CEFR: Giới thiệu bản thân, phát biểu trong cuộc họp, viết email hoặc trao đổi công việc.")
                     .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.glassSecondary)
             }
 
             // Scenarios List
@@ -1359,14 +1353,14 @@ struct CommunicationPracticeView: View {
 
                     Text(scenario.description)
                         .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.glassSecondary)
 
                     VStack(spacing: 8) {
                         ForEach(scenario.dialogues) { dlg in
                             HStack(alignment: .top, spacing: 10) {
                                 Text(dlg.speaker)
                                     .font(.system(size: 11, weight: .bold))
-                                    .foregroundStyle(dlg.speaker == "Bạn" ? TransToolsTheme.accent : .secondary)
+                                    .foregroundStyle(dlg.speaker == "Bạn" ? TransToolsTheme.accent : .glassSecondary)
                                     .frame(width: 55, alignment: .leading)
 
                                 VStack(alignment: .leading, spacing: 2) {
@@ -1381,7 +1375,7 @@ struct CommunicationPracticeView: View {
 
                                     Text(dlg.translation)
                                         .font(.system(size: 11.5))
-                                        .foregroundStyle(.secondary)
+                                        .foregroundStyle(.glassSecondary)
                                 }
 
                                 Spacer()
@@ -1417,6 +1411,19 @@ struct CommunicationPracticeView: View {
                                 }
                                 .buttonStyle(.plain)
                                 .help("Lưu câu này vào Sổ từ vựng")
+
+                                Button {
+                                    shadowingSelection = ShadowingDialogueSelection(
+                                        language: scenario.language,
+                                        dialogue: dlg
+                                    )
+                                } label: {
+                                    Image(systemName: "mic.fill")
+                                        .font(.system(size: 10.5))
+                                        .foregroundStyle(.orange)
+                                }
+                                .buttonStyle(.plain)
+                                .help("Luyện phát âm & Shadowing câu này")
                             }
                             .padding(10)
                             .background(Color.primary.opacity(0.025))
@@ -1434,6 +1441,9 @@ struct CommunicationPracticeView: View {
                         )
                 )
             }
+        }
+        .sheet(item: $shadowingSelection) { selection in
+            ShadowingPracticeSheet(language: selection.language, dialogue: selection.dialogue)
         }
     }
 }
@@ -1499,7 +1509,7 @@ struct LearningProgressView: View {
                         .font(.system(size: 13, weight: .bold))
                     Text("Theo phân tích của Kim & Webb (2022) và The Learning Scientists: não bộ chỉ củng cố liên kết thần kinh mạnh nhất khi bạn nỗ lực tự nhớ lại (Retrieval Practice) trước khi lật xem kết quả. Giữ khoảng cách ôn cách quãng đều đặn 5–10 phút mỗi ngày mang lại hiệu quả bền vững hơn học dồn một lần.")
                         .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.glassSecondary)
                 }
             }
             .padding(14)
@@ -1520,7 +1530,7 @@ struct LearningProgressView: View {
 
             Text(title)
                 .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.glassSecondary)
         }
         .frame(maxWidth: .infinity)
         .padding(14)
@@ -1542,7 +1552,7 @@ struct LearningProgressView: View {
                 Spacer()
                 Text("\(count) từ (\(Int(Double(count) / Double(total) * 100))%)")
                     .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.glassSecondary)
             }
 
             GeometryReader { geo in
@@ -1576,7 +1586,7 @@ struct GoalAndOnboardingView: View {
                     .font(.system(size: 18, weight: .bold))
                 Text("Chọn ngôn ngữ, trình độ và thời gian mỗi ngày để Trans Tools điều chỉnh bài học phù hợp với bạn.")
                     .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.glassSecondary)
             }
 
             // 1. Target Language
@@ -1596,7 +1606,7 @@ struct GoalAndOnboardingView: View {
                                     .font(.system(size: 12, weight: .bold))
                                 Text(lang.greeting)
                                     .font(.system(size: 9.5))
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(.glassSecondary)
                                     .lineLimit(1)
                             }
                             .frame(maxWidth: .infinity)
@@ -1625,14 +1635,14 @@ struct GoalAndOnboardingView: View {
                         } label: {
                             HStack(spacing: 12) {
                                 Image(systemName: manager.selectedLevel == lvl ? "checkmark.circle.fill" : "circle")
-                                    .foregroundStyle(manager.selectedLevel == lvl ? TransToolsTheme.accent : .secondary)
+                                    .foregroundStyle(manager.selectedLevel == lvl ? TransToolsTheme.accent : .glassSecondary)
 
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(lvl.title)
                                         .font(.system(size: 13, weight: .semibold))
                                     Text(lvl.description)
                                         .font(.system(size: 11))
-                                        .foregroundStyle(.secondary)
+                                        .foregroundStyle(.glassSecondary)
                                 }
                                 Spacer()
                             }
@@ -1669,7 +1679,7 @@ struct GoalAndOnboardingView: View {
 
                                 Text(goal.description)
                                     .font(.system(size: 10.5))
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(.glassSecondary)
                                     .lineLimit(2)
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1699,7 +1709,7 @@ struct GoalAndOnboardingView: View {
             }
 
             Text("Giọng đọc dùng cấu hình riêng của ngôn ngữ đã chọn. Bạn có thể chọn mô hình và nghe thử trong Cài đặt → Giọng đọc & Phát âm. Bài học chữ cơ bản dùng bản ghi phát âm.")
-                .font(.caption).foregroundStyle(.secondary)
+                .font(.caption).foregroundStyle(.glassSecondary)
                 .fixedSize(horizontal: false, vertical: true)
 
             // Save & Start Button
@@ -1713,14 +1723,8 @@ struct GoalAndOnboardingView: View {
                         Text("Lưu mục tiêu & Bắt đầu học")
                         Image(systemName: "arrow.right")
                     }
-                    .font(.system(size: 13, weight: .bold))
-                    .padding(.horizontal, 22)
-                    .padding(.vertical, 10)
-                    .background(TransToolsTheme.accent)
-                    .foregroundStyle(.white)
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(TransToolsActionButtonStyle(prominent: true, height: TransToolsControlSize.large.height))
                 Spacer()
             }
             .padding(.top, 10)
@@ -1733,7 +1737,7 @@ struct GoalAndOnboardingView: View {
         } label: {
             HStack(spacing: 6) {
                 Image(systemName: manager.dailyMinutes == mins ? "largecircle.fill.circle" : "circle")
-                    .foregroundStyle(manager.dailyMinutes == mins ? TransToolsTheme.accent : .secondary)
+                    .foregroundStyle(manager.dailyMinutes == mins ? TransToolsTheme.accent : .glassSecondary)
                 Text(label)
                     .font(.system(size: 12, weight: manager.dailyMinutes == mins ? .bold : .medium))
             }
@@ -1779,7 +1783,7 @@ struct SRSFlashcardModalView: View {
                 if !sessionCards.isEmpty && !isFinished {
                     Text("\(currentIndex + 1) / \(sessionCards.count)")
                         .font(.system(size: 12, weight: .bold, design: .monospaced))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.glassSecondary)
                 }
 
                 Button {
@@ -1787,7 +1791,7 @@ struct SRSFlashcardModalView: View {
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .font(.system(size: 18))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.glassSecondary)
                 }
                 .buttonStyle(.plain)
                 .keyboardShortcut(.cancelAction)
@@ -1808,20 +1812,14 @@ struct SRSFlashcardModalView: View {
 
                     Text("Bạn đã củng cố thành công \(reviewedCountInSession) thẻ từ vựng hôm nay.")
                         .font(.system(size: 13))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.glassSecondary)
 
                     Button {
                         dismiss()
                     } label: {
                         Text("Quay lại Hôm nay")
-                            .font(.system(size: 13, weight: .bold))
-                            .padding(.horizontal, 20)
-                            .padding(.vertical, 8)
-                            .background(TransToolsTheme.accent)
-                            .foregroundStyle(.white)
-                            .clipShape(Capsule())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(TransToolsActionButtonStyle(prominent: true, height: TransToolsControlSize.large.height))
                     .padding(.top, 8)
                     Spacer()
                 }
@@ -1834,7 +1832,7 @@ struct SRSFlashcardModalView: View {
                         .foregroundStyle(.secondary.opacity(0.4))
                     Text("Không có thẻ nào cần ôn vào lúc này.")
                         .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.glassSecondary)
                     Spacer()
                 }
                 .frame(height: 280)
@@ -1895,7 +1893,7 @@ struct SRSFlashcardModalView: View {
                                     .padding(.horizontal, 8)
                                     .padding(.vertical, 4)
                                     .background(Color.secondary.opacity(0.1))
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(.glassSecondary)
                                     .clipShape(Capsule())
                                 }
                                 .buttonStyle(.plain)
@@ -1905,7 +1903,7 @@ struct SRSFlashcardModalView: View {
                                 Text("“\(currentItem.context)”")
                                     .font(.system(size: 11.5, design: .serif))
                                     .italic()
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(.glassSecondary)
                                     .multilineTextAlignment(.center)
                                     .padding(.horizontal, 24)
                             }
@@ -1921,7 +1919,7 @@ struct SRSFlashcardModalView: View {
                             Spacer()
                             Text(currentItem.word)
                                 .font(.system(size: 16, weight: .semibold, design: .rounded))
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(.glassSecondary)
 
                             if !currentItem.phonetic.isEmpty {
                                 Text(currentItem.phonetic)
@@ -1939,7 +1937,7 @@ struct SRSFlashcardModalView: View {
                                 Text("“\(currentItem.context)”")
                                     .font(.system(size: 12, design: .serif))
                                     .italic()
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(.glassSecondary)
                                     .multilineTextAlignment(.center)
                                     .padding(.horizontal, 24)
                             }

@@ -1,7 +1,10 @@
+import SharedCore
 import SwiftUI
 import AppKit
 import Carbon.HIToolbox
 import AVFoundation
+import NaturalLanguage
+import ApplicationServices
 
 // MARK: - Vocabulary Item Model
 
@@ -315,13 +318,70 @@ public final class VocabularyManager: ObservableObject {
     }
 }
 
-// MARK: - Global Hotkey Manager (Option + D & Carbon)
+// MARK: - Global Hotkey Manager (Option + D/T/E/F/S)
+
+public struct PasteboardSnapshot {
+    public struct ItemEntry {
+        public let payloads: [NSPasteboard.PasteboardType: Data]
+        public init(payloads: [NSPasteboard.PasteboardType: Data]) {
+            self.payloads = payloads
+        }
+    }
+
+    public let items: [ItemEntry]
+
+    public static func capture(from pasteboardItems: [NSPasteboardItem]) -> PasteboardSnapshot {
+        let entries: [ItemEntry] = pasteboardItems.map { item in
+            var map: [NSPasteboard.PasteboardType: Data] = [:]
+            for type in item.types {
+                if let data = item.data(forType: type) {
+                    map[type] = data
+                }
+            }
+            return ItemEntry(payloads: map)
+        }
+        return PasteboardSnapshot(items: entries)
+    }
+
+    public static func capture(from pasteboard: NSPasteboard = .general) -> PasteboardSnapshot {
+        capture(from: pasteboard.pasteboardItems ?? [])
+    }
+
+    public func makePasteboardItems() -> [NSPasteboardItem] {
+        items.map { entry in
+            let item = NSPasteboardItem()
+            for (type, data) in entry.payloads {
+                item.setData(data, forType: type)
+            }
+            return item
+        }
+    }
+
+    public func restore(to pasteboard: NSPasteboard = .general) {
+        pasteboard.clearContents()
+        let pbItems = makePasteboardItems()
+        guard !pbItems.isEmpty else { return }
+        pasteboard.writeObjects(pbItems)
+    }
+}
+
+public enum GlobalHotkeyKind: String, CaseIterable, Identifiable, Sendable {
+    case translate = "HotkeyEnabled_Translate"
+    case grammar = "HotkeyEnabled_Grammar"
+    case viToEn = "HotkeyEnabled_VIToEN"
+    case ocr = "HotkeyEnabled_OCR"
+    /// ⌥M opens the Meeting panel under the menu bar icon (research R17).
+    case openPanel = "HotkeyEnabled_OpenPanel"
+
+    public var id: String { rawValue }
+}
 
 private var gGlobalHotKeyRef: EventHotKeyRef?
 private var gGlobalHotKeyAltRef: EventHotKeyRef?
 private var gGlobalHotKeyGrammarRef: EventHotKeyRef?
 private var gGlobalHotKeyVIToENRef: EventHotKeyRef?
 private var gGlobalHotKeyOCRRef: EventHotKeyRef?
+private var gGlobalHotKeyOpenPanelRef: EventHotKeyRef?
 private var gEventHandlerRef: EventHandlerRef?
 
 private func carbonHotKeyCallback(
@@ -342,13 +402,20 @@ private func carbonHotKeyCallback(
     let hotKeyNumber = (status == noErr) ? hotKeyID.id : 1
 
     Task { @MainActor in
-        if hotKeyNumber == 5 {
+        if hotKeyNumber == 6 {
+            guard GlobalHotkeyManager.isHotkeyEnabled(.openPanel) else { return }
+            PanelRouter.open(.meeting)
+        } else if hotKeyNumber == 5 {
+            guard GlobalHotkeyManager.isHotkeyEnabled(.ocr) else { return }
             ScreenOCRService.shared.triggerScreenOCRTranslation()
         } else if hotKeyNumber == 4 {
+            guard GlobalHotkeyManager.isHotkeyEnabled(.viToEn) else { return }
             await GlobalHotkeyManager.shared.triggerVietnameseToEnglish()
         } else if hotKeyNumber == 3 {
+            guard GlobalHotkeyManager.isHotkeyEnabled(.grammar) else { return }
             GlobalHotkeyManager.shared.handleGrammarHotKeyTriggered()
         } else {
+            guard GlobalHotkeyManager.isHotkeyEnabled(.translate) else { return }
             GlobalHotkeyManager.shared.handleHotKeyTriggered()
         }
     }
@@ -369,6 +436,71 @@ public final class GlobalHotkeyManager: ObservableObject {
 
     private init() {}
 
+    nonisolated public static func isHotkeyEnabled(_ kind: GlobalHotkeyKind, in defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: kind.rawValue) as? Bool ?? true
+    }
+
+    public static func setHotkeyEnabled(_ enabled: Bool, for kind: GlobalHotkeyKind, in defaults: UserDefaults = .standard) {
+        defaults.set(enabled, forKey: kind.rawValue)
+        Task { @MainActor in
+            GlobalHotkeyManager.shared.refreshHotkeys()
+        }
+    }
+
+    nonisolated public static func detectSourceAndTarget(
+        for text: String,
+        preferredTarget: AppLanguage = .vietnamese
+    ) -> (source: AppLanguage, target: AppLanguage) {
+        let vietnameseChars = CharacterSet(charactersIn: "àáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵđĐ")
+        if text.rangeOfCharacter(from: vietnameseChars) != nil {
+            let target: AppLanguage = (preferredTarget == .vietnamese) ? .english : preferredTarget
+            return (.vietnamese, target)
+        }
+
+        let recognizer = NLLanguageRecognizer()
+        recognizer.processString(text)
+        let hypotheses = recognizer.languageHypotheses(withMaximum: 3)
+
+        var detected: AppLanguage?
+        if let dominant = recognizer.dominantLanguage {
+            let confidence = hypotheses[dominant] ?? 0
+            switch dominant {
+            case .vietnamese:
+                detected = .vietnamese
+            case .japanese:
+                detected = .japanese
+            case .simplifiedChinese, .traditionalChinese:
+                detected = .chinese
+            case .korean:
+                detected = .korean
+            case .english:
+                detected = .english
+            case .french where confidence >= 0.65 && text.count >= 8:
+                detected = .french
+            case .german where confidence >= 0.65 && text.count >= 8:
+                detected = .german
+            case .italian where confidence >= 0.65 && text.count >= 8:
+                detected = .italian
+            default:
+                break
+            }
+        }
+
+        let source = detected ?? .english
+        let target: AppLanguage
+        if source == preferredTarget {
+            target = (source == .vietnamese) ? .english : .vietnamese
+        } else {
+            target = preferredTarget
+        }
+        return (source, target)
+    }
+
+    public func refreshHotkeys() {
+        unregisterHotkeys()
+        registerHotkeys()
+    }
+
     public func registerHotkeys() {
         guard !isRegistered else { return }
 
@@ -387,53 +519,68 @@ public final class GlobalHotkeyManager: ObservableObject {
         )
 
         if status == noErr {
-            // Hotkey 1: Option + D (kVK_ANSI_D = 0x02) - Dịch tức thì
-            let hotKeyID1 = EventHotKeyID(signature: OSType(0x5452414E), id: 1) // 'TRAN'
-            RegisterEventHotKey(
-                UInt32(kVK_ANSI_D),
-                UInt32(optionKey),
-                hotKeyID1,
-                GetApplicationEventTarget(),
-                0,
-                &gGlobalHotKeyRef
-            )
+            if Self.isHotkeyEnabled(.translate) {
+                // Hotkey 1: Option + D (kVK_ANSI_D = 0x02) - Dịch tức thì
+                let hotKeyID1 = EventHotKeyID(signature: OSType(0x5452414E), id: 1) // 'TRAN'
+                RegisterEventHotKey(
+                    UInt32(kVK_ANSI_D),
+                    UInt32(optionKey),
+                    hotKeyID1,
+                    GetApplicationEventTarget(),
+                    0,
+                    &gGlobalHotKeyRef
+                )
 
-            // Hotkey 2: Option + T (kVK_ANSI_T = 0x11) - Dịch tức thì phụ
-            let hotKeyID2 = EventHotKeyID(signature: OSType(0x5452414E), id: 2)
-            RegisterEventHotKey(
-                UInt32(kVK_ANSI_T),
-                UInt32(optionKey),
-                hotKeyID2,
-                GetApplicationEventTarget(),
-                0,
-                &gGlobalHotKeyAltRef
-            )
+                // Hotkey 2: Option + T (kVK_ANSI_T = 0x11) - Dịch tức thì phụ
+                let hotKeyID2 = EventHotKeyID(signature: OSType(0x5452414E), id: 2)
+                RegisterEventHotKey(
+                    UInt32(kVK_ANSI_T),
+                    UInt32(optionKey),
+                    hotKeyID2,
+                    GetApplicationEventTarget(),
+                    0,
+                    &gGlobalHotKeyAltRef
+                )
+            }
 
-            // Hotkey 3: Option + F (kVK_ANSI_F = 0x03) - AI Fix Grammar & Polish English
-            let hotKeyID3 = EventHotKeyID(signature: OSType(0x5452414E), id: 3)
-            RegisterEventHotKey(
-                UInt32(kVK_ANSI_F),
-                UInt32(optionKey),
-                hotKeyID3,
-                GetApplicationEventTarget(),
-                0,
-                &gGlobalHotKeyGrammarRef
-            )
+            if Self.isHotkeyEnabled(.grammar) {
+                // Hotkey 3: Option + F (kVK_ANSI_F = 0x03) - AI Fix Grammar & Polish English
+                let hotKeyID3 = EventHotKeyID(signature: OSType(0x5452414E), id: 3)
+                RegisterEventHotKey(
+                    UInt32(kVK_ANSI_F),
+                    UInt32(optionKey),
+                    hotKeyID3,
+                    GetApplicationEventTarget(),
+                    0,
+                    &gGlobalHotKeyGrammarRef
+                )
+            }
 
-            RegisterEventHotKey(UInt32(kVK_ANSI_E), UInt32(optionKey),
-                EventHotKeyID(signature: OSType(0x5452414E), id: 4),
-                GetApplicationEventTarget(), 0, &gGlobalHotKeyVIToENRef)
+            if Self.isHotkeyEnabled(.viToEn) {
+                RegisterEventHotKey(UInt32(kVK_ANSI_E), UInt32(optionKey),
+                    EventHotKeyID(signature: OSType(0x5452414E), id: 4),
+                    GetApplicationEventTarget(), 0, &gGlobalHotKeyVIToENRef)
+            }
 
-            // Hotkey 5: Option + S (kVK_ANSI_S = 0x01) - Dịch ảnh chụp màn hình OCR
-            let hotKeyID5 = EventHotKeyID(signature: OSType(0x5452414E), id: 5)
-            RegisterEventHotKey(
-                UInt32(kVK_ANSI_S),
-                UInt32(optionKey),
-                hotKeyID5,
-                GetApplicationEventTarget(),
-                0,
-                &gGlobalHotKeyOCRRef
-            )
+            if Self.isHotkeyEnabled(.ocr) {
+                // Hotkey 5: Option + S (kVK_ANSI_S = 0x01) - Dịch ảnh chụp màn hình OCR
+                let hotKeyID5 = EventHotKeyID(signature: OSType(0x5452414E), id: 5)
+                RegisterEventHotKey(
+                    UInt32(kVK_ANSI_S),
+                    UInt32(optionKey),
+                    hotKeyID5,
+                    GetApplicationEventTarget(),
+                    0,
+                    &gGlobalHotKeyOCRRef
+                )
+            }
+
+            if Self.isHotkeyEnabled(.openPanel) {
+                // Hotkey 6: Option + M - open the Meeting panel (⌘⇧ shortcuts stay local).
+                RegisterEventHotKey(UInt32(kVK_ANSI_M), UInt32(optionKey),
+                    EventHotKeyID(signature: OSType(0x5452414E), id: 6),
+                    GetApplicationEventTarget(), 0, &gGlobalHotKeyOpenPanelRef)
+            }
 
             isRegistered = true
         }
@@ -460,6 +607,10 @@ public final class GlobalHotkeyManager: ObservableObject {
             UnregisterEventHotKey(ref)
             gGlobalHotKeyOCRRef = nil
         }
+        if let ref = gGlobalHotKeyOpenPanelRef {
+            UnregisterEventHotKey(ref)
+            gGlobalHotKeyOpenPanelRef = nil
+        }
         if let handler = gEventHandlerRef {
             RemoveEventHandler(handler)
             gEventHandlerRef = nil
@@ -479,17 +630,26 @@ public final class GlobalHotkeyManager: ObservableObject {
         }
     }
 
-    public func triggerSelectionTranslation() async {
-        let activeApp = NSWorkspace.shared.frontmostApplication
-        let appName = activeApp?.localizedName ?? ""
+    private func ensureAccessibilityTrusted(appName: String, mode: String) -> Bool {
+        if AXIsProcessTrusted() { return true }
+        MeetingModel.shared?.showSpeechBubble(
+            word: "Cần quyền Trợ năng",
+            meaning: "Hãy cấp quyền Trợ năng (Accessibility) cho Trans Tools trong Cài đặt Hệ thống để đọc vùng văn bản đang chọn.",
+            context: "Hệ thống & Quyền riêng tư",
+            sourceApp: appName,
+            mode: mode
+        )
+        MeetingModel.shared?.requestAccessibilityPermission()
+        return false
+    }
 
-        let pasteboard = NSPasteboard.general
+    /// Simulates ⌘C without losing the user's previous clipboard contents.
+    private func captureSelectedText(on pasteboard: NSPasteboard = .general) async -> String? {
+        let snapshot = PasteboardSnapshot.capture(from: pasteboard)
         let initialChangeCount = pasteboard.changeCount
 
-        // Simulate ⌘C
         let source = CGEventSource(stateID: .hidSystemState)
         let cKeyCode: CGKeyCode = 0x08 // 'C' key
-
         if let cDown = CGEvent(keyboardEventSource: source, virtualKey: cKeyCode, keyDown: true),
            let cUp = CGEvent(keyboardEventSource: source, virtualKey: cKeyCode, keyDown: false) {
             cDown.flags = .maskCommand
@@ -498,7 +658,6 @@ public final class GlobalHotkeyManager: ObservableObject {
             cUp.post(tap: .cghidEventTap)
         }
 
-        // Wait up to 220ms for pasteboard update
         for _ in 0..<9 {
             try? await Task.sleep(nanoseconds: 25_000_000)
             if pasteboard.changeCount != initialChangeCount {
@@ -506,8 +665,19 @@ public final class GlobalHotkeyManager: ObservableObject {
             }
         }
 
-        guard let copiedText = pasteboard.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines),
-              pasteboard.changeCount != initialChangeCount, !copiedText.isEmpty else {
+        guard pasteboard.changeCount != initialChangeCount else { return nil }
+        let copied = pasteboard.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        snapshot.restore(to: pasteboard)
+        guard let copied, !copied.isEmpty else { return nil }
+        return copied
+    }
+
+    public func triggerSelectionTranslation() async {
+        let activeApp = NSWorkspace.shared.frontmostApplication
+        let appName = activeApp?.localizedName ?? ""
+        guard ensureAccessibilityTrusted(appName: appName, mode: "translate") else { return }
+
+        guard let cleanWord = await captureSelectedText() else {
             // Prompt user
             MeetingModel.shared?.showSpeechBubble(
                 word: "Mẹo nhỏ",
@@ -518,7 +688,6 @@ public final class GlobalHotkeyManager: ObservableObject {
             return
         }
 
-        let cleanWord = copiedText
         replacementApp = activeApp
         self.lastCapturedWord = cleanWord
         self.lastSourceApp = appName
@@ -527,24 +696,26 @@ public final class GlobalHotkeyManager: ObservableObject {
         MeetingModel.shared?.showBubbleLoading(word: cleanWord, sourceApp: appName)
 
         // Determine language
-        let vietnameseChars = CharacterSet(charactersIn: "àáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵđĐ")
-        let isVietnamese = cleanWord.rangeOfCharacter(from: vietnameseChars) != nil
-        let sourceLang: AppLanguage = isVietnamese ? .vietnamese : .english
-        let targetLang: AppLanguage = isVietnamese ? .english : .vietnamese
+        let preferredTarget = MeetingModel.shared?.targetLanguage ?? .vietnamese
+        let detected = Self.detectSourceAndTarget(for: cleanWord, preferredTarget: preferredTarget)
+        let sourceLang = detected.source
+        let targetLang = detected.target
+        let domain = MeetingModel.shared?.domainSpecialty ?? .daily
 
         // Translate & fetch phonetic in parallel
         do {
-            async let phoneticTask: String = (!isVietnamese && cleanWord.components(separatedBy: .whitespaces).count <= 2)
+            async let phoneticTask: String = (sourceLang == .english && cleanWord.components(separatedBy: .whitespaces).count <= 2)
                 ? VocabularyManager.fetchPhonetic(for: cleanWord)
                 : ""
 
-            guard let meetingModel = MeetingModel.shared else { return }
-            let ai = meetingModel.configuredAI
-            let translated = try await AITranslator.translate(cleanWord,
-                from: sourceLang, to: targetLang, domain: meetingModel.domainSpecialty,
-                provider: ai?.provider ?? meetingModel.provider,
-                model: ai?.model ?? meetingModel.modelName,
-                key: ai?.key ?? meetingModel.key)
+            let translated: String
+            if AIRouter.isAnyModelReady,
+               let routed = try? await AITranslator.translateWithRouter(cleanWord, from: sourceLang, to: targetLang, domain: domain, task: .quick),
+               !routed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                translated = routed
+            } else {
+                translated = try await AITranslator.translate(cleanWord, from: sourceLang, to: targetLang, domain: domain, provider: .free, model: "", key: "")
+            }
 
             let phonetic = await phoneticTask
 
@@ -558,7 +729,7 @@ public final class GlobalHotkeyManager: ObservableObject {
             )
 
             // Auto-pronounce single English words if enabled
-            if !isVietnamese && cleanWord.components(separatedBy: .whitespaces).count <= 2 {
+            if sourceLang == .english && cleanWord.components(separatedBy: .whitespaces).count <= 2 {
                 let autoPronounce = UserDefaults.standard.object(forKey: "VocabularyAutoPronounce") as? Bool ?? true
                 if autoPronounce {
                     VocabularyManager.shared.speak(cleanWord)
@@ -568,7 +739,7 @@ public final class GlobalHotkeyManager: ObservableObject {
         } catch {
             MeetingModel.shared?.showSpeechBubble(
                 word: cleanWord,
-                meaning: "Không thể kết nối dịch thuật. Vui lòng kiểm tra lại mạng.",
+                meaning: "Không thể kết nối dịch thuật. Vui lòng kiểm tra lại mạng hoặc cấu hình AI.",
                 context: "",
                 sourceApp: appName
             )
@@ -579,32 +750,9 @@ public final class GlobalHotkeyManager: ObservableObject {
     public func triggerGrammarFixAndPolish() async {
         let activeApp = NSWorkspace.shared.frontmostApplication
         let appName = activeApp?.localizedName ?? ""
+        guard ensureAccessibilityTrusted(appName: appName, mode: "grammar") else { return }
 
-        let pasteboard = NSPasteboard.general
-        let initialChangeCount = pasteboard.changeCount
-
-        // 1. Simulate ⌘C để copy đoạn text bôi đen
-        let source = CGEventSource(stateID: .hidSystemState)
-        let cKeyCode: CGKeyCode = 0x08 // 'C' key
-
-        if let cDown = CGEvent(keyboardEventSource: source, virtualKey: cKeyCode, keyDown: true),
-           let cUp = CGEvent(keyboardEventSource: source, virtualKey: cKeyCode, keyDown: false) {
-            cDown.flags = .maskCommand
-            cUp.flags = .maskCommand
-            cDown.post(tap: .cghidEventTap)
-            cUp.post(tap: .cghidEventTap)
-        }
-
-        // Wait up to 220ms for pasteboard update
-        for _ in 0..<9 {
-            try? await Task.sleep(nanoseconds: 25_000_000)
-            if pasteboard.changeCount != initialChangeCount {
-                break
-            }
-        }
-
-        guard let copiedText = pasteboard.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines),
-              pasteboard.changeCount != initialChangeCount, !copiedText.isEmpty else {
+        guard let cleanWord = await captureSelectedText() else {
             MeetingModel.shared?.showSpeechBubble(
                 word: "Sửa lỗi tiếng Anh",
                 meaning: "Hãy bôi đen câu tiếng Anh rồi bấm Option + F để \(MascotIdentity.name) sửa ngữ pháp.",
@@ -615,7 +763,6 @@ public final class GlobalHotkeyManager: ObservableObject {
             return
         }
 
-        let cleanWord = copiedText
         replacementApp = activeApp
         self.lastCapturedWord = cleanWord
         self.lastSourceApp = appName
@@ -623,20 +770,12 @@ public final class GlobalHotkeyManager: ObservableObject {
         // Wake up Chip Chip with loading grammar mode
         MeetingModel.shared?.showBubbleLoading(word: cleanWord, sourceApp: appName, mode: "grammar")
 
-        // 2. Call AI Engine để sửa ngữ pháp & hoàn thiện câu
-        guard let model = MeetingModel.shared else { return }
-        let currentProvider = model.provider
-        let currentKey = CredentialStore.read(for: currentProvider)
-        let currentModel = model.modelName
-        let domain = model.domainSpecialty
+        let domain = MeetingModel.shared?.domainSpecialty ?? .daily
 
         do {
             let polished = try await AITranslator.fixAndPolishEnglish(
                 cleanWord,
-                domain: domain,
-                provider: currentProvider,
-                model: currentModel,
-                key: currentKey
+                domain: domain
             )
 
             replacementApp = activeApp
@@ -645,14 +784,14 @@ public final class GlobalHotkeyManager: ObservableObject {
                 word: cleanWord,
                 meaning: polished,
                 phonetic: "",
-                context: "AI Polished",
+                context: "AI Polished · \(AIRouter.activeDescription(for: .quick))",
                 sourceApp: appName,
                 mode: "grammar", canReplace: true
             )
         } catch {
             MeetingModel.shared?.showSpeechBubble(
                 word: cleanWord,
-                meaning: "Lỗi kết nối AI để sửa câu. Vui lòng kiểm tra lại mạng hoặc API key.",
+                meaning: "Lỗi kết nối AI để sửa câu: \(error.localizedDescription)",
                 context: "",
                 sourceApp: appName,
                 mode: "grammar"
@@ -664,36 +803,21 @@ public final class GlobalHotkeyManager: ObservableObject {
         guard let model = MeetingModel.shared else { return }
         let activeApp = NSWorkspace.shared.frontmostApplication
         let appName = activeApp?.localizedName ?? ""
-        let pasteboard = NSPasteboard.general
-        let initialChangeCount = pasteboard.changeCount
-        let source = CGEventSource(stateID: .hidSystemState)
-        for down in [true, false] {
-            let event = CGEvent(keyboardEventSource: source, virtualKey: 0x08, keyDown: down)
-            event?.flags = .maskCommand
-            event?.post(tap: .cghidEventTap)
-        }
-        for _ in 0..<9 {
-            try? await Task.sleep(nanoseconds: 25_000_000)
-            if pasteboard.changeCount != initialChangeCount { break }
-        }
-        guard pasteboard.changeCount != initialChangeCount,
-              let text = pasteboard.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !text.isEmpty else {
+        guard ensureAccessibilityTrusted(appName: appName, mode: "viToEn") else { return }
+
+        guard let text = await captureSelectedText() else {
             model.showSpeechBubble(word: "Dịch VI → EN",
                 meaning: "Bôi đen câu tiếng Việt rồi bấm Option + E để dịch sang tiếng Anh.",
                 sourceApp: appName, mode: "viToEn")
             return
         }
+
         replacementApp = activeApp
         let domain = model.domainSpecialty
-        let provider = model.provider
-        let key = CredentialStore.read(for: provider)
-        let modelName = model.modelName
         model.showBubbleLoading(word: text, sourceApp: appName, mode: "viToEn")
         do {
             let result = try await AITranslator.quickTranslateDetailed(text,
-                from: .vietnamese, to: .english, domain: domain,
-                provider: provider, model: modelName, key: key)
+                from: .vietnamese, to: .english, domain: domain)
             let english = result.primary.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !english.isEmpty else { throw URLError(.cannotParseResponse) }
             replacementApp = activeApp
@@ -709,17 +833,28 @@ public final class GlobalHotkeyManager: ObservableObject {
     // MARK: - Simulate ⌘V để paste kết quả đè lại vào ô chat của ứng dụng trước đó
     public func pasteReplacementText(_ text: String) {
         guard MeetingModel.shared?.bubbleCanReplace == true,
+              AXIsProcessTrusted(),
               let targetApp = replacementApp, !targetApp.isTerminated else { return }
         let pasteboard = NSPasteboard.general
+        let snapshot = PasteboardSnapshot.capture(from: pasteboard)
         pasteboard.clearContents()
         pasteboard.setString(text, forType: .string)
+        let writtenChangeCount = pasteboard.changeCount
 
-        guard targetApp.activate(options: []) else { return }
+        guard targetApp.activate(options: []) else {
+            snapshot.restore(to: pasteboard)
+            return
+        }
         MeetingModel.shared?.hideSpeechBubble()
 
-        // Gửi phím ⌘V sau khi ứng dụng gốc nhận focus để ứng dụng chat tiếp nhận focus
+        // Gửi phím ⌘V sau khi ứng dụng gốc nhận focus, sau đó khôi phục Clipboard gốc của người dùng
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == targetApp.processIdentifier else { return }
+            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == targetApp.processIdentifier else {
+                if pasteboard.changeCount == writtenChangeCount {
+                    snapshot.restore(to: pasteboard)
+                }
+                return
+            }
             let source = CGEventSource(stateID: .hidSystemState)
             let vKeyCode: CGKeyCode = 0x09 // 'V' key
             if let vDown = CGEvent(keyboardEventSource: source, virtualKey: vKeyCode, keyDown: true),
@@ -728,6 +863,11 @@ public final class GlobalHotkeyManager: ObservableObject {
                 vUp.flags = .maskCommand
                 vDown.post(tap: .cghidEventTap)
                 vUp.post(tap: .cghidEventTap)
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                if pasteboard.changeCount == writtenChangeCount {
+                    snapshot.restore(to: pasteboard)
+                }
             }
         }
     }
@@ -780,7 +920,7 @@ public struct MascotBubbleView: View {
                     if !model.bubbleSourceApp.isEmpty {
                         Text(model.bubbleSourceApp)
                             .font(.system(size: 9, weight: .medium))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.glassSecondary)
                             .padding(.horizontal, 5)
                             .padding(.vertical, 1.5)
                             .background(Color.secondary.opacity(0.1))
@@ -794,7 +934,7 @@ public struct MascotBubbleView: View {
                     } label: {
                         Image(systemName: "xmark")
                             .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.glassSecondary)
                             .frame(width: 18, height: 18)
                             .contentShape(Rectangle())
                     }
@@ -810,7 +950,7 @@ public struct MascotBubbleView: View {
                             .controlSize(.small)
                         Text(model.bubbleMeaning)
                             .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.glassSecondary)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.vertical, 3)
@@ -828,7 +968,7 @@ public struct MascotBubbleView: View {
                             if model.bubbleWord != model.bubbleMeaning {
                                 Text("Gốc: \"\(model.bubbleWord)\"")
                                     .font(.system(size: 10, design: .rounded))
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(.glassSecondary)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
                         }
@@ -843,7 +983,7 @@ public struct MascotBubbleView: View {
                     if model.bubbleMode == "translate" {
                         Text(model.bubbleWord)
                             .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.glassSecondary)
                             .fixedSize(horizontal: false, vertical: true)
                             .textSelection(.enabled)
                     }
@@ -890,7 +1030,7 @@ public struct MascotBubbleView: View {
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 3.5)
                                 .background(Color.secondary.opacity(0.1))
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(.glassSecondary)
                                 .clipShape(Capsule())
                             }
                             .buttonStyle(.plain)
@@ -941,7 +1081,7 @@ public struct MascotBubbleView: View {
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 3.5)
                                 .background(Color.secondary.opacity(0.1))
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(.glassSecondary)
                                 .clipShape(Capsule())
                             }
                             .buttonStyle(.plain)
@@ -1051,7 +1191,7 @@ public struct VocabularyFlashcardModal: View {
                 if !activeItems.isEmpty {
                     Text("\(currentIndex + 1) / \(activeItems.count)")
                         .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.glassSecondary)
                 }
 
                 Button {
@@ -1059,7 +1199,7 @@ public struct VocabularyFlashcardModal: View {
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .font(.system(size: 16))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.glassSecondary)
                 }
                 .buttonStyle(.plain)
                 .help("Đóng (Esc)")
@@ -1076,7 +1216,7 @@ public struct VocabularyFlashcardModal: View {
                         .foregroundStyle(.secondary.opacity(0.4))
                     Text("Chưa có từ vựng nào được lưu.")
                         .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.glassSecondary)
                     Text("Bôi đen từ bất kỳ trên web hoặc tài liệu rồi bấm Option + D để \(MascotIdentity.name) dịch và lưu từ nhé!")
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary.opacity(0.8))
@@ -1154,7 +1294,7 @@ public struct VocabularyFlashcardModal: View {
                                 Text("\"\(currentItem.context)\"")
                                     .font(.system(size: 11, design: .serif))
                                     .italic()
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(.glassSecondary)
                                     .multilineTextAlignment(.center)
                                     .padding(.horizontal, 24)
                             }
@@ -1187,7 +1327,7 @@ public struct VocabularyFlashcardModal: View {
                             Text(currentItem.isMastered ? "Đã thuộc" : "Đánh dấu đã thuộc")
                                 .font(.system(size: 11, weight: .medium))
                         }
-                        .foregroundStyle(currentItem.isMastered ? .green : .secondary)
+                        .foregroundStyle(currentItem.isMastered ? .green : .glassSecondary)
                     }
                     .buttonStyle(.plain)
 
@@ -1261,45 +1401,22 @@ public struct VocabularyNotebookSectionView: View {
 
     public var body: some View {
         VStack(spacing: 0) {
-            // Top Toolbar: Search + Filter + Actions
-            ScrollView(.horizontal, showsIndicators: false) {
+            // Top Toolbar: Search + Filter + Actions (all controls 32 pt)
             HStack(spacing: 10) {
-                // Search field
-                HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                    TextField("Tìm từ vựng, nghĩa...", text: $searchText)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 12))
-                    if !searchText.isEmpty {
-                        Button { searchText = "" } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(.horizontal, 9)
-                .padding(.vertical, 5)
-                .background(Color(nsColor: .textBackgroundColor).opacity(0.8))
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 1))
+                TransToolsSearchField(placeholder: "Tìm từ vựng, nghĩa...", text: $searchText)
 
-                // Filter Picker
-                Picker("", selection: $selectedFilter) {
-                    Text("Tất cả (\(vocabManager.items.count))").tag(0)
-                    Text("Đang học (\(vocabManager.items.filter { !$0.isMastered }.count))").tag(1)
-                    Text("Đã thuộc (\(vocabManager.items.filter { $0.isMastered }.count))").tag(2)
-                }
-                .pickerStyle(.segmented)
-                .frame(width: 260)
+                TransToolsSegmented(selection: $selectedFilter, options: [
+                    (0, "Tất cả (\(vocabManager.items.count))"),
+                    (1, "Đang học (\(vocabManager.items.filter { !$0.isMastered }.count))"),
+                    (2, "Đã thuộc (\(vocabManager.items.filter { $0.isMastered }.count))")
+                ])
 
                 Spacer()
 
-                Button("Siêu từ điển") { showDictionary = true }
-                    .buttonStyle(TransToolsActionButtonStyle()).controlSize(.small)
+                Button { showDictionary = true } label: {
+                    Label("Siêu từ điển", systemImage: "character.book.closed")
+                }
+                .buttonStyle(TransToolsActionButtonStyle())
 
                 // Practice Flashcards Button
                 Button {
@@ -1337,7 +1454,6 @@ public struct VocabularyNotebookSectionView: View {
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
-            }
             .background(Color(nsColor: .controlBackgroundColor).opacity(0.5))
             if let removed = vocabManager.lastRemovedItem {
                 HStack {
@@ -1357,7 +1473,7 @@ public struct VocabularyNotebookSectionView: View {
                         .accessibilityHidden(true)
                     Text("Sổ từ vựng đang trống")
                         .font(.system(size: 14, weight: .bold))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.glassSecondary)
                     Text("Hãy bôi đen từ bất kỳ rồi bấm Option + D.\n\(MascotIdentity.name) sẽ dịch tức thì và bạn có thể bấm 'Lưu từ vựng' để ôn tập tại đây!")
                         .font(.system(size: 11.5))
                         .foregroundStyle(.secondary.opacity(0.8))
@@ -1374,7 +1490,7 @@ public struct VocabularyNotebookSectionView: View {
                         .foregroundStyle(.secondary.opacity(0.35))
                     Text("Không tìm thấy từ vựng phù hợp")
                         .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.glassSecondary)
                     Spacer()
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1448,7 +1564,7 @@ private struct VocabularyRowCard: View {
                     if !item.sourceApp.isEmpty {
                         Text(item.sourceApp)
                             .font(.system(size: 9, weight: .medium))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.glassSecondary)
                             .padding(.horizontal, 5)
                             .padding(.vertical, 1)
                             .background(Color.secondary.opacity(0.1))
@@ -1460,7 +1576,7 @@ private struct VocabularyRowCard: View {
                     // Created Date
                     Text(item.createdAt.formatted(date: .abbreviated, time: .shortened))
                         .font(.system(size: 10))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.glassSecondary)
 
                     // Delete button
                     Button {
@@ -1485,7 +1601,7 @@ private struct VocabularyRowCard: View {
                 if !item.context.isEmpty && item.context != item.word {
                     Text("\"\(item.context)\"")
                         .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.glassSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.top, 1)
                 }
@@ -1631,68 +1747,6 @@ public struct DeveloperPhrasesData {
     ]
 }
 
-// MARK: - Keyboard Shortcut Guide Card (Main Content)
-
-public struct KeyboardShortcutGuideCard: View {
-    public init() {}
-
-    public var body: some View {
-        HStack(spacing: 12) {
-            // Icon
-            HStack(spacing: 5) {
-                Image(systemName: "keyboard.fill")
-                    .font(.system(size: 11))
-                    .foregroundStyle(TransToolsTheme.accent)
-                Text("PHÍM NÓNG TIỆN ÍCH")
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(TransToolsTheme.accent)
-            }
-
-            Divider().frame(height: 12).opacity(0.3)
-
-            // Shortcut 1: Option + D
-            HStack(spacing: 5) {
-                Text("Option + D")
-                    .font(.system(size: 10, weight: .bold, design: .rounded))
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(TransToolsTheme.accent.opacity(0.12))
-                    .foregroundStyle(TransToolsTheme.accent)
-                    .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
-
-                Text("Bôi đen chữ bất kỳ để \(MascotIdentity.name) dịch & lưu từ")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.primary)
-            }
-
-            // Shortcut 2: Option + T
-            HStack(spacing: 5) {
-                Text("Option + T")
-                    .font(.system(size: 10, weight: .bold, design: .rounded))
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(TransToolsTheme.navy.opacity(0.12))
-                    .foregroundStyle(TransToolsTheme.navy)
-                    .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
-
-                Text("Dịch nhanh song ngữ")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.secondary)
-            }
-
-            Spacer()
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 7)
-        .background(Color(nsColor: .controlBackgroundColor).opacity(0.65))
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.06), lineWidth: 1)
-        )
-    }
-}
-
 // Compact horizontal/vertical list of Developer Phrases
 public struct DeveloperPhrasesCompactList: View {
     @State private var selectedCategory = "Kỹ thuật"
@@ -1727,7 +1781,7 @@ public struct DeveloperPhrasesCompactList: View {
                 Spacer()
                 Text("Bấm vào câu để sao chép nhanh")
                     .font(.system(size: 9.5))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.glassSecondary)
             }
             .padding(.top, 2)
 
@@ -1758,7 +1812,7 @@ public struct DeveloperPhrasesCompactList: View {
 
                                 Text(phrase.vietnamese)
                                     .font(.system(size: 9.5))
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(.glassSecondary)
                                     .lineLimit(1)
                             }
 
@@ -1769,7 +1823,7 @@ public struct DeveloperPhrasesCompactList: View {
                             } label: {
                                 Image(systemName: "speaker.wave.2")
                                     .font(.system(size: 9))
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(.glassSecondary)
                             }
                             .buttonStyle(.plain)
                             .help("Nghe phát âm")

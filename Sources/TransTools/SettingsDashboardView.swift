@@ -1,7 +1,11 @@
+import SharedCore
 import SwiftUI
 import AppKit
 
 enum SettingsSection: Int, CaseIterable, Identifiable {
+    /// Order in the settings sidebar.
+    static let sidebarOrder: [SettingsSection] = [.translation, .aiModels, .modelStore, .chipchip, .speech, .permissions, .system, .storage, .backup]
+
     case translation = 0
     case aiModels = 1
     case chipchip = 2
@@ -11,6 +15,7 @@ enum SettingsSection: Int, CaseIterable, Identifiable {
     case storage = 6
     case personalVoice = 7
     case modelStore = 8
+    case backup = 9
 
     var id: Int { rawValue }
 
@@ -21,6 +26,7 @@ enum SettingsSection: Int, CaseIterable, Identifiable {
         case .chipchip: return "\(MascotIdentity.name) & Sức khỏe"
         case .speech: return "Giọng đọc & Phát âm"
         case .modelStore: return "Mô hình AI"
+        case .backup: return "Sao lưu & iCloud"
         case .personalVoice: return "Giọng của tôi"
         case .permissions: return "Quyền & Phím tắt"
         case .storage: return "Lưu trữ & Dữ liệu"
@@ -30,11 +36,12 @@ enum SettingsSection: Int, CaseIterable, Identifiable {
 
     var subtitle: String {
         switch self {
-        case .translation: return "Chuyên ngành, ngôn ngữ mặc định & công cụ dịch"
-        case .aiModels: return "Cấu hình Google Gemini, OpenAI, Claude, DeepSeek"
-        case .chipchip: return "Hoạt cảnh, đi dạo Dock & nhắc nhở giải lao Pomodoro"
+        case .translation: return "Chuyên ngành, công cụ dịch, nhận dạng giọng nói & thuật ngữ"
+        case .aiModels: return "Apple Intelligence, API key nhà cung cấp & máy chủ AI riêng"
+        case .chipchip: return "Trợ lý nổi, nhân vật & nhắc nhở giải lao Pomodoro"
         case .speech: return "Giọng tự nhiên Offline, giọng AI trực tuyến & phát âm"
         case .modelStore: return "Cài đặt, giọng đọc và dung lượng mô hình Offline"
+        case .backup: return "Tự sao lưu mã hoá lên iCloud Drive và khôi phục"
         case .personalVoice: return "Bản thu gốc & hồ sơ giọng theo mô hình"
         case .permissions: return "Trạng thái cấp quyền & danh sách phím tắt"
         case .storage: return "Mô hình đã cài, học liệu offline & cache"
@@ -42,175 +49,97 @@ enum SettingsSection: Int, CaseIterable, Identifiable {
         }
     }
 
+    /// One filled SF Symbol per section, drawn white on `badgeColor`.
     var icon: String {
         switch self {
         case .translation: return "captions.bubble.fill"
         case .aiModels: return "sparkles"
-        case .chipchip: return "face.smiling.fill"
+        case .chipchip: return "face.smiling.inverse"
         case .speech: return "waveform"
-        case .modelStore: return "cpu"
+        case .modelStore: return "cpu.fill"
+        case .backup: return "icloud.fill"
         case .personalVoice: return "person.wave.2.fill"
         case .permissions: return "hand.raised.fill"
         case .storage: return "internaldrive.fill"
-        case .system: return "gearshape.2.fill"
+        case .system: return "gearshape.fill"
         }
     }
 
-    var iconColor: Color { TransToolsTheme.accent }
-
+    /// Badge colour in the sidebar; each neighbour differs so the list scans at a glance.
+    var badgeColor: Color {
+        switch self {
+        case .translation: return Color(red: 0.13, green: 0.56, blue: 0.48)
+        case .aiModels: return .purple
+        case .modelStore: return .indigo
+        case .chipchip: return .orange
+        case .speech: return .pink
+        case .permissions: return .blue
+        case .system: return .gray
+        case .storage: return Color(red: 0.20, green: 0.56, blue: 0.74)
+        case .backup: return Color(red: 0.27, green: 0.62, blue: 0.96)
+        case .personalVoice: return .orange
+        }
+    }
 }
 
 // MARK: - Main Settings Dashboard View (Full Page Workspace)
 
 struct SettingsDashboardView: View {
     @ObservedObject var model: MeetingModel
-    @State private var activeSection: SettingsSection = .translation
-    @State private var editingKeyForProvider: AIProvider? = nil
-    @State private var tempKeyInput: String = ""
-    @State private var keyRevision = 0
+    @AppStorage(SnowfallOverlay.settingKey) private var snowfallEnabled = false
+    private var activeSection: SettingsSection { SettingsSection(rawValue: model.activeSettingsSection) ?? .translation }
+    @State private var hotkeyRevision = 0
+    @State private var routerRevision = 0
+    @State private var speechEngineRevision = 0
+    private var speechAnalyzerSupported: Bool {
+        if #available(macOS 26.0, *) { return true }
+        return false
+    }
 
     var body: some View {
-        HStack(spacing: 0) {
-            // Left Sidebar Navigation (macOS System Settings Style)
-            VStack(alignment: .leading, spacing: 6) {
-                // Header
-                HStack(spacing: 8) {
-                    Image(systemName: "slider.horizontal.3")
-                        .font(.system(size: 15, weight: .bold))
-                        .foregroundStyle(TransToolsTheme.navy)
-                    Text("Cài đặt")
-                        .font(.system(size: 14, weight: .bold))
-                        .foregroundStyle(.primary)
+        ScrollView(.vertical, showsIndicators: true) {
+            VStack(alignment: .leading, spacing: SettingsMetrics.groupSpacing) {
+                switch activeSection {
+                case .translation:
+                    translationSettingsSection
+                case .aiModels:
+                    aiModelsSettingsSection
+                case .chipchip:
+                    chipchipSettingsSection
+                case .speech:
+                    speechSettingsSection
+                case .modelStore:
+                    ModelStoreView()
+                case .personalVoice:
+                    PersonalVoiceSettingsView()
+                case .permissions:
+                    permissionsSettingsSection
+                case .storage:
+                    StorageSettingsView(model: model)
+                case .backup:
+                    BackupSettingsView()
+                case .system:
+                    systemSettingsSection
                 }
-                .padding(.horizontal, 16)
-                .padding(.top, 18)
-                .padding(.bottom, 10)
-
-                // Navigation Items
-                ScrollView(.vertical, showsIndicators: false) {
-                    VStack(spacing: 6) {
-                        ForEach([SettingsSection.translation, .aiModels, .modelStore, .chipchip, .speech, .permissions, .system, .storage]) { section in
-                            Button {
-                                withAnimation(.easeInOut(duration: 0.15)) {
-                                    activeSection = section
-                                }
-                            } label: {
-                                HStack(spacing: 10) {
-                                    ZStack {
-                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                            .fill(section.iconColor.opacity(activeSection == section ? 1.0 : 0.15))
-                                            .frame(width: 26, height: 26)
-
-                                        Image(systemName: section.icon)
-                                            .font(.system(size: 12, weight: .semibold))
-                                            .foregroundStyle(activeSection == section ? .white : section.iconColor)
-                                    }
-
-                                    Text(section.title)
-                                        .font(.system(size: 13, weight: activeSection == section ? .semibold : .medium))
-                                        .fixedSize(horizontal: false, vertical: true)
-                                        .foregroundStyle(activeSection == section ? (Color.primary) : .secondary)
-
-                                    Spacer()
-
-                                    if activeSection == section {
-                                        Image(systemName: "chevron.right")
-                                            .font(.system(size: 10, weight: .bold))
-                                            .foregroundStyle(TransToolsTheme.navy)
-                                    }
-                                }
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 10)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                        .fill(activeSection == section ? TransToolsTheme.accent.opacity(0.12) : Color.clear)
-                                )
-                            }
-                            .buttonStyle(.plain).textSelection(.disabled).transToolsButtonCursor()
-                            .accessibilityAddTraits(activeSection == section ? .isSelected : [])
-                        }
-                    }
-                    .padding(.horizontal, 10)
-                }
-
-                Spacer()
-
-                // Sidebar Footer Version Info
-                HStack(spacing: 6) {
-                    Image(systemName: "info.circle")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                    Text("Trans Tools \(appVersionDisplay)")
-                        .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                }
-                .padding(.horizontal, 16)
-                .padding(.bottom, 16)
             }
-            .frame(width: 280)
-            .background(Color(nsColor: .windowBackgroundColor).opacity(0.65))
-
-            Divider()
-
-            // Right Content Area (Spacious & Clean Layout)
-            ScrollView(.vertical, showsIndicators: true) {
-                VStack(alignment: .leading, spacing: 20) {
-                    // Section Title Header
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack(spacing: 8) {
-                            Image(systemName: activeSection.icon)
-                                .font(.system(size: 18, weight: .bold))
-                                .foregroundStyle(activeSection.iconColor)
-                            Text(activeSection.title)
-                                .font(.system(size: 20, weight: .bold))
-                                .foregroundStyle(.primary)
-                        }
-
-                        Text(activeSection.subtitle)
-                            .font(.system(size: 12.5))
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(.bottom, 4)
-
-                    // Content Switcher
-                    switch activeSection {
-                    case .translation:
-                        translationSettingsSection
-                    case .aiModels:
-                        aiModelsSettingsSection
-                    case .chipchip:
-                        chipchipSettingsSection
-                    case .speech:
-                        speechSettingsSection
-                    case .modelStore:
-                        ModelStoreView()
-                    case .personalVoice:
-                        PersonalVoiceSettingsView()
-                    case .permissions:
-                        permissionsSettingsSection
-                    case .storage:
-                        StorageSettingsView(model: model)
-                    case .system:
-                        systemSettingsSection
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(28)
-                .frame(maxWidth: .infinity, alignment: .topLeading)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Color(nsColor: .controlBackgroundColor).opacity(0.35))
+            .frame(maxWidth: SettingsMetrics.contentMaxWidth, alignment: .leading)
+            .padding(.horizontal, 28)
+            .padding(.top, 20)
+            .padding(.bottom, 32)
+            .frame(maxWidth: .infinity, alignment: .top)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(SettingsPalette.page)
         .onAppear {
             if model.selectedSettingsSection > 0, let target = SettingsSection(rawValue: model.selectedSettingsSection) {
-                activeSection = target
+                model.activeSettingsSection = target.rawValue
                 model.selectedSettingsSection = 0
             }
             model.checkAllPermissions()
         }
-        .onChange(of: model.selectedSettingsSection) { newSec in
+        .onChange(of: model.selectedSettingsSection) { _, newSec in
             if newSec > 0, let target = SettingsSection(rawValue: newSec) {
-                activeSection = target
+                model.activeSettingsSection = target.rawValue
                 model.selectedSettingsSection = 0
             }
         }
@@ -218,323 +147,212 @@ struct SettingsDashboardView: View {
 
     // MARK: - Section 1: Translation & Subtitles
     private var translationSettingsSection: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            // Card: Domain Specialty
-            settingsCard(title: "Chuyên ngành & Ngữ cảnh", icon: "briefcase.fill", color: .blue) {
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("Chọn chuyên ngành để AI hiểu thuật ngữ và cách diễn đạt phù hợp với công việc của bạn.")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-
-                    Picker("Chuyên ngành", selection: $model.domainSpecialty) {
+        VStack(alignment: .leading, spacing: SettingsMetrics.groupSpacing) {
+            SettingsGroup("Chuyên ngành & Ngữ cảnh",
+                          footer: "Chọn chuyên ngành để AI hiểu thuật ngữ và cách diễn đạt phù hợp với công việc của bạn.") {
+                SettingsRow("Chuyên ngành",
+                            subtitle: model.domainSpecialty == .developer
+                                ? "Giữ nguyên PR, commit, deploy, refactor, bug, staging…"
+                                : "Phong cách trang trọng, lịch sự cho đối tác và cuộc họp kinh doanh.") {
+                    TransToolsPickerMenu(title: "Chuyên ngành", selection: $model.domainSpecialty,
+                                         current: model.domainSpecialty.title, icon: model.domainSpecialty.icon, size: .compact) {
                         ForEach(DomainSpecialty.allCases) { domain in
                             Label(domain.title, systemImage: domain.icon).tag(domain)
                         }
                     }
-                    .pickerStyle(.menu)
+                }
+            }
+
+            SettingsGroup("Nhịp dịch cuộc họp",
+                          footer: "Tiếng gốc hiện ngay. Bản dịch chờ câu ngắt khoảng 0,08 / 0,12 / 0,45 giây; cụm rất ngắn chờ 0,12 / 0,18 / 0,45 giây để giữ đủ ngữ cảnh. Khi nói liên tục, app bắt đầu dịch sau tối đa 0,25 / 0,45 / 1 giây; chưa gồm thời gian Apple Translate xử lý.") {
+                SettingsToggleRow("Dịch sớm câu đang nói",
+                                  subtitle: "Bật: bản dịch tạm hiện ngay khi câu còn đang nói và được thay bằng bản dịch cuối khi câu chốt. Tắt: chỉ dịch câu đã chốt, chữ dịch không nhảy.",
+                                  isOn: $model.earlyTranslation)
+                SettingsDivider()
+                SettingsRow("Độ trễ bản dịch") {
+                    Picker("Độ trễ bản dịch", selection: $model.liveTranslationPacing) {
+                        ForEach(LiveTranslationPacing.allCases) { mode in Text(mode.title).tag(mode) }
+                    }
+                    .pickerStyle(.segmented)
                     .labelsHidden()
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .controlSize(.large)
-
-                    HStack(spacing: 6) {
-                        Image(systemName: "lightbulb.fill")
-                            .foregroundStyle(.orange)
-                            .font(.system(size: 11))
-                        Text(model.domainSpecialty == .developer ? "Ví dụ Developer: Giữ nguyên PR, commit, deploy, refactor, bug, staging..." : "Ví dụ Business: Dùng phong cách trang trọng, lịch sự phù hợp với đối tác & cuộc họp kinh doanh.")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(8)
-                    .background(Color.orange.opacity(0.08))
-                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                    .frame(width: 300)
                 }
             }
 
-            settingsCard(title: "Nhịp dịch cuộc họp", icon: "captions.bubble", color: .teal) {
-                Picker("Độ trễ bản dịch", selection: $model.liveTranslationPacing) {
-                    ForEach(LiveTranslationPacing.allCases) { mode in Text(mode.title).tag(mode) }
-                }.pickerStyle(.segmented).controlSize(.large)
-                Text("Tiếng gốc hiện ngay. Bản dịch chờ câu ngắt khoảng 0,08 / 0,12 / 0,45 giây; cụm rất ngắn chờ 0,12 / 0,18 / 0,45 giây để giữ đủ ngữ cảnh. Khi nói liên tục, app bắt đầu dịch sau tối đa 0,25 / 0,45 / 1 giây; chưa gồm thời gian Apple Translate xử lý.")
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-
-            // Card: Translation Engines
-            settingsCard(title: "Bộ máy dịch thuật chính", icon: "network", color: .indigo) {
-                VStack(alignment: .leading, spacing: 10) {
-                    // Apple Native
-                    engineRow(
-                        title: "Translate · Trên thiết bị",
-                        subtitle: "Dịch trên thiết bị. Dùng Offline sau khi tải cặp ngôn ngữ được hỗ trợ.",
-                        icon: "apple.logo",
-                        isSelected: model.provider == .apple
-                    ) {
-                        model.setProvider(.apple)
-                    }
-
-                    // Free Google Translate
-                    engineRow(
-                        title: "Google Dịch (Miễn phí)",
-                        subtitle: "Nhanh chóng, ổn định, hỗ trợ dịch tự động đa ngôn ngữ.",
-                        icon: "bolt.fill",
-                        isSelected: model.provider == .free
-                    ) {
-                        model.setProvider(.free)
-                    }
-
-                    // Cloud AI Models
-                    engineRow(
-                        title: "Cloud AI (Google Gemini, OpenAI, Claude, DeepSeek)",
-                        subtitle: "Chất lượng dịch tự nhiên nhất, phân tích ngữ cảnh dài và gợi ý câu trả lời thông minh.",
-                        icon: "sparkles",
-                        isSelected: model.provider != .apple && model.provider != .free
-                    ) {
-                        if let firstAI = [AIProvider.gemini, .openai, .deepseek, .claude].first(where: { model.hasKeyForProvider($0) }) {
-                            model.setProvider(firstAI)
+            SettingsGroup("Bộ máy dịch thuật chính") {
+                SettingsChoiceRow(
+                    title: "Translate · Trên thiết bị",
+                    subtitle: "Dịch trên thiết bị. Dùng Offline sau khi tải cặp ngôn ngữ được hỗ trợ.",
+                    icon: "apple.logo", iconColor: .gray,
+                    isSelected: model.provider == .apple
+                ) {
+                    model.setProvider(.apple)
+                }
+                SettingsDivider.afterIcon
+                SettingsChoiceRow(
+                    title: "Google Dịch (Miễn phí)",
+                    subtitle: "Nhanh chóng, ổn định, hỗ trợ dịch tự động đa ngôn ngữ.",
+                    icon: "bolt.fill", iconColor: .blue,
+                    isSelected: model.provider == .free
+                ) {
+                    model.setProvider(.free)
+                }
+                SettingsDivider.afterIcon
+                SettingsChoiceRow(
+                    title: "AI Ngữ cảnh (AIRouter · \(AIRouter.activeDescription(for: .quick)))",
+                    subtitle: "Áp dụng prompt chuyên ngành, thuật ngữ & song song streaming từ model đã chọn trong mục AI & Kết nối.",
+                    icon: "sparkles", iconColor: .purple,
+                    isSelected: model.provider != .apple && model.provider != .free
+                ) {
+                    if let ref = AIRouter.availability(for: .quick).model {
+                        if let legacy = AIProvider(rawValue: ref.connectionID) {
+                            model.setProvider(legacy)
                         } else {
-                            activeSection = .aiModels
+                            model.setProvider(.onDevice)
                         }
+                    } else {
+                        model.activeSettingsSection = SettingsSection.aiModels.rawValue
                     }
                 }
+            }
+
+            SettingsGroup("Engine nhận dạng giọng nói") {
+                SettingsToggleRow(
+                    "Dùng engine mới của Apple (SpeechAnalyzer · thử nghiệm)",
+                    subtitle: speechAnalyzerSupported
+                        ? "Chạy trên máy, không giới hạn 1 phút mỗi phiên, chính xác hơn với hội thoại dài. Lần đầu bật, model của ngôn ngữ nguồn được tải ngầm; cuộc họp tiếp theo sẽ dùng engine mới. Gặp lỗi sẽ tự quay về engine cũ."
+                        : "Cần macOS 26 trở lên.",
+                    isOn: Binding(
+                        get: { UserDefaults.standard.bool(forKey: LiveSpeech.analyzerPreferenceKey) },
+                        set: { enabled in
+                            UserDefaults.standard.set(enabled, forKey: LiveSpeech.analyzerPreferenceKey)
+                            speechEngineRevision += 1
+                            if enabled, #available(macOS 26.0, *) {
+                                SpeechAnalyzerBackend.prepareInBackground(model.sourceLanguage.speechLocale)
+                            }
+                        }
+                    )
+                )
+                .disabled(!speechAnalyzerSupported)
+                .id(speechEngineRevision)
+            }
+
+            // Meeting glossary (FR-023, contracts/glossary.md)
+            SettingsGroup("Bảng thuật ngữ cuộc họp") {
+                GlossaryEditorView(model: model)
+                    .padding(SettingsMetrics.rowInset)
             }
         }
     }
 
     // MARK: - Section 2: AI Models & Keys
     private var aiModelsSettingsSection: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            Text("Cấu hình API Key từ các nhà cung cấp AI để mở khóa chất lượng dịch thuật cao cấp nhất, phân tích ngữ cảnh cuộc họp và gợi ý câu phản xạ giao tiếp:")
-                .font(.system(size: 12))
-                .foregroundStyle(.secondary)
-
-            Label("API key được mã hóa AES-GCM bằng CryptoKit và lưu trên máy.", systemImage: "lock.shield")
-                .font(.system(size: 12)).foregroundStyle(.secondary)
-            if let error = CredentialStore.lastError {
-                Text(error).font(.system(size: 12)).foregroundStyle(.orange)
-            }
-
-            ForEach([AIProvider.gemini, .openai, .deepseek, .claude]) { p in
-                let hasKey = model.hasKeyForProvider(p)
-                let isSelected = (model.provider == p)
-
-                settingsCard(title: p.displayName, icon: p.icon, color: isSelected ? TransToolsTheme.navy : .secondary) {
-                    VStack(alignment: .leading, spacing: 12) {
-                        VStack(alignment: .leading, spacing: 14) {
-                            VStack(alignment: .leading, spacing: 6) {
-                                HStack(spacing: 8) {
-                                    Text(p.displayName)
-                                        .font(.system(size: 13, weight: .bold))
-
-                                    if hasKey {
-                                        Text("✓ Đã lưu Key")
-                                            .font(.system(size: 9.5, weight: .bold))
-                                            .padding(.horizontal, 6)
-                                            .padding(.vertical, 2)
-                                            .background(Color.green.opacity(0.15))
-                                            .foregroundStyle(.green)
-                                            .clipShape(Capsule())
-                                    } else {
-                                        Text("Chưa cài Key")
-                                            .font(.system(size: 9.5, weight: .medium))
-                                            .padding(.horizontal, 6)
-                                            .padding(.vertical, 2)
-                                            .background(Color.secondary.opacity(0.12))
-                                            .foregroundStyle(.secondary)
-                                            .clipShape(Capsule())
-                                    }
-                                }
-
-                                if hasKey {
-                                    ProviderModelSettingsView(model: model, provider: p)
-                                        .id("\(p.rawValue)-\(keyRevision)")
-                                } else {
-                                    Text("Nhập API key để tải và chọn model từ nhà cung cấp.")
-                                        .font(.caption).foregroundStyle(.secondary)
-                                }
-                            }
-
-                            HStack(spacing: 8) {
-                            Spacer(minLength: 0)
-                            if hasKey {
-                                Button(isSelected ? "Đang chọn" : "Sử dụng") {
-                                    model.setProvider(p)
-                                }
-                                .buttonStyle(SettingsActionButtonStyle(prominent: true))
-                                .tint(isSelected ? .green : TransToolsTheme.navy)
-                                .controlSize(.regular)
-                                .frame(minWidth: 110)
-                            }
-
-                            Button(editingKeyForProvider == p ? "Đóng form" : (hasKey ? "Đổi Key" : "Nhập Key")) {
-                                tempKeyInput = hasKey ? CredentialStore.read(for: p) : ""
-                                withAnimation(.easeInOut(duration: 0.2)) {
-                                    editingKeyForProvider = (editingKeyForProvider == p ? nil : p)
-                                }
-                            }
-                            .buttonStyle(SettingsActionButtonStyle())
-                            .controlSize(.regular)
-                            }
-                        }
-
-                        // Inline Key Editing Form
-                        if editingKeyForProvider == p {
-                            VStack(alignment: .leading, spacing: 8) {
-                                Divider()
-
-                                HStack {
-                                    Text("Nhập mã API Key:")
-                                        .font(.system(size: 11, weight: .semibold))
-                                    Spacer()
-                                    if let url = URL(string: p.apiKeyURL), !p.apiKeyURL.isEmpty {
-                                        Link("Lấy API Key trên trang \(p.shortName) ↗", destination: url)
-                                            .font(.system(size: 11, weight: .medium))
-                                            .foregroundStyle(TransToolsTheme.navy)
-                                    }
-                                }
-
-                                HStack(spacing: 8) {
-                                    SecureField("Dán API Key bí mật vào đây...", text: $tempKeyInput)
-                                        .textFieldStyle(.roundedBorder)
-                                        .font(.system(size: 11.5, design: .monospaced))
-
-                                    Button("Lưu & Áp dụng") {
-                                        model.saveKeyForProvider(tempKeyInput, for: p)
-                                        keyRevision += 1
-                                        model.setProvider(p)
-                                        withAnimation { editingKeyForProvider = nil }
-                                    }
-                                    .buttonStyle(SettingsActionButtonStyle(prominent: true))
-                                    .tint(TransToolsTheme.navy)
-                                    .controlSize(.regular)
-                                    .disabled(tempKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-
-                                    if hasKey {
-                                        Button("Xóa Key") {
-                                            model.saveKeyForProvider("", for: p)
-                                            keyRevision += 1
-                                            withAnimation { editingKeyForProvider = nil }
-                                        }
-                                        .buttonStyle(SettingsActionButtonStyle())
-                                        .controlSize(.regular)
-                                    }
-                                }
-                            }
-                            .padding(10)
-                            .background(Color.primary.opacity(0.03))
-                            .clipShape(RoundedRectangle(cornerRadius: 8))
-                        }
+        VStack(alignment: .leading, spacing: SettingsMetrics.groupSpacing) {
+            SettingsGroup("Định tuyến AI hiện tại (AIRouter)",
+                          footer: "Mọi API key đều được mã hóa AES-GCM bằng CryptoKit và lưu an toàn ngay trên máy của bạn.") {
+                ForEach(Array(AITask.allCases.enumerated()), id: \.element.id) { index, task in
+                    if index > 0 { SettingsDivider() }
+                    SettingsRow(task.title) {
+                        Text(AIRouter.activeDescription(for: task))
+                            .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
                     }
                 }
             }
+            .id(routerRevision)
+            .onReceive(NotificationCenter.default.publisher(for: AIRouter.changed)) { _ in
+                routerRevision += 1
+            }
+
+            if let error = CredentialStore.lastError {
+                Label(error, systemImage: "exclamationmark.triangle.fill")
+                    .font(.system(size: 12)).foregroundStyle(.orange)
+            }
+
+            AIConnectionsSettingsView()
         }
     }
 
     // MARK: - Section 3: Chip Chip & Ergonomics
     private var chipchipSettingsSection: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            settingsCard(title: "Trợ lý ảo \(MascotIdentity.name)", icon: "sparkles.tv.fill", color: .orange) {
-                VStack(alignment: .leading, spacing: 14) {
-                    HStack(spacing: 16) {
-                        Text("Tên trợ lý").font(.system(size: 13, weight: .medium)).frame(width: 120, alignment: .leading)
-                        TextField("Chip Chip", text: Binding(
+        VStack(alignment: .leading, spacing: SettingsMetrics.groupSpacing) {
+            SettingsGroup("Trợ lý ảo \(MascotIdentity.name)") {
+                SettingsRow("Tên trợ lý",
+                            subtitle: "Hiển thị trong trợ lý, trò chuyện và bảng học. Để trống để dùng \(MascotIdentity.defaultName).") {
+                    HStack(spacing: 6) {
+                        TextField(MascotIdentity.defaultName, text: Binding(
                             get: { MascotIdentity.shared.customName },
                             set: { MascotIdentity.shared.customName = $0 }
                         ))
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 14))
-                        .padding(.horizontal, 12)
-                        .frame(maxWidth: .infinity, minHeight: 40)
-                        .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
-                        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(TransToolsTheme.accent.opacity(0.30), lineWidth: 1))
-                        .layoutPriority(1)
-                        .help("Tối đa 24 ký tự. Để trống để dùng tên Chip Chip.")
+                        .textFieldStyle(.roundedBorder)
+                        .controlSize(.regular)
+                        .frame(width: 200)
+                        .help("Tối đa 24 ký tự. Để trống để dùng tên \(MascotIdentity.defaultName).")
                         Button { MascotIdentity.shared.customName = "" } label: {
-                            Image(systemName: "arrow.counterclockwise").frame(width: 18)
+                            Image(systemName: "arrow.counterclockwise")
+                                .font(.system(size: 12, weight: .medium))
+                                .frame(width: 22, height: 22)
+                                .contentShape(Rectangle())
                         }
-                        .buttonStyle(TransToolsActionButtonStyle(height: 40))
+                        .buttonStyle(.borderless)
+                        .foregroundStyle(.secondary)
+                        .transToolsButtonCursor()
                         .accessibilityLabel("Đặt lại tên trợ lý")
-                        .fixedSize(horizontal: true, vertical: false)
-                        .help("Đặt lại tên trợ lý thành Chip Chip")
+                        .help("Đặt lại tên trợ lý thành \(MascotIdentity.defaultName)")
                     }
-                    Text("Tên riêng hiển thị trong trợ lý, trò chuyện và bảng học. Để trống để dùng Chip Chip.")
-                        .font(.caption).foregroundStyle(.secondary)
-                    Divider()
+                }
+                SettingsDivider()
+                SettingsToggleRow("Bật Trợ lý \(MascotIdentity.name) nổi trên màn hình",
+                                  subtitle: "\(MascotIdentity.name) sẽ đồng hành trên desktop, hiển thị bản dịch khi bôi đen Option + D và nhắc nhở cuộc họp.",
+                                  isOn: Binding(get: { model.isFloatingMascotVisible },
+                                                set: { _ in model.toggleFloatingMascot() }))
+                SettingsDivider()
+                SettingsToggleRow("Tuyết rơi trên màn hình",
+                                  subtitle: "Chỉ để trang trí: không chặn chuột, không lọt vào ảnh chụp OCR. Tự tắt khi bật Giảm chuyển động.",
+                                  isOn: Binding(get: { snowfallEnabled }, set: { on in
+                                      snowfallEnabled = on
+                                      SnowfallOverlay.shared.isEnabled = on
+                                  }))
+            }
 
-                    Toggle(isOn: Binding(
-                        get: { model.isFloatingMascotVisible },
-                        set: { _ in model.toggleFloatingMascot() }
-                    )) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Bật Trợ lý \(MascotIdentity.name) nổi trên màn hình")
-                                .font(.system(size: 13, weight: .medium))
-                            Text("\(MascotIdentity.name) sẽ đồng hành trên desktop, hiển thị bản dịch khi bôi đen Option + D và nhắc nhở cuộc họp.")
-                                .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
+            SettingsGroup("Nhân vật") {
+                VStack(alignment: .leading, spacing: 0) {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 118), spacing: 10)], spacing: 10) {
+                        ForEach(MascotSpecies.allCases) { mascotSpeciesCard($0) }
+                    }
+                    .padding(12)
+                    if MascotSpecies.drawn(model.mascotStyle) == nil {
+                        SettingsDivider()
+                        SettingsRow("Tạo hình Chip Chip") {
+                            Picker("Tạo hình Chip Chip", selection: Binding(
+                                get: { model.mascotStyle == "pixel" ? "pixel" : "sprite" },
+                                set: { model.mascotStyle = $0 }
+                            )) {
+                                Label("Minh họa hoạt hình", systemImage: "photo").tag("sprite")
+                                Label("Pixel Art", systemImage: "square.grid.3x3").tag("pixel")
+                            }
+                            .pickerStyle(.segmented)
+                            .labelsHidden()
+                            .frame(width: 280)
                         }
                     }
-                    .toggleStyle(TrailingSettingsToggleStyle())
-
-                    Divider()
-
-                    Toggle(isOn: $model.isDockWalkEnabled) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Đi dạo dọc Dock Bar khi rảnh rỗi")
-                                .font(.system(size: 13, weight: .medium))
-                            Text("Khi máy tính nghỉ và không họp, \(MascotIdentity.name) sẽ tự do dạo bước thư giãn phía trên thanh Dock.")
-                                .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .toggleStyle(TrailingSettingsToggleStyle())
-
-                    Divider()
-
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text("Tạo hình nhân vật")
-                            .font(.system(size: 12.5, weight: .medium))
-                        HStack(spacing: 12) {
-                            mascotStyleButton("Minh họa hoạt hình", icon: "photo", value: "sprite")
-                            mascotStyleButton("Pixel Art", icon: "square.grid.3x3", value: "pixel")
-                        }
-                    }
-
                 }
             }
 
-            // Health & Pomodoro Reminder
-            settingsCard(title: "Trợ lý sức khỏe công thái học (Pomodoro Ergonomics)", icon: "cup.and.saucer.fill", color: .teal) {
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("Nhắc nhở thông minh giúp bảo vệ mắt và cột sống trong những buổi họp dài hoặc phiên làm việc tập trung:")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-
-                    HStack(spacing: 12) {
-                        Text("Chu kỳ nhắc giải lao:")
-                            .font(.system(size: 12.5, weight: .medium))
-                            .fixedSize()
-
-                        Spacer(minLength: 16)
-                        Picker("", selection: $model.healthReminderMinutes) {
-                            Text("Mỗi 30 phút").tag(30)
-                            Text("Mỗi 45 phút (Khuyên dùng)").tag(45)
-                            Text("Mỗi 60 phút").tag(60)
-                            Text("Tắt tính năng này").tag(0)
-                        }
-                        .pickerStyle(.menu)
-                        .labelsHidden()
-                        .controlSize(.large)
-                        .frame(width: 260)
+            SettingsGroup("Trợ lý sức khỏe công thái học (Pomodoro)",
+                          footer: "Khi tới giờ, \(MascotIdentity.name) sẽ nhẹ nhàng chuyển sang hoạt cảnh uống trà và hiển thị lời nhắc: chớp mắt, uống nước ấm và thả lỏng vai.") {
+                SettingsRow("Chu kỳ nhắc giải lao",
+                            subtitle: "Bảo vệ mắt và cột sống trong những buổi họp dài (chỉ khi đang dịch cuộc họp).",
+                            icon: "cup.and.saucer.fill", iconColor: .teal) {
+                    TransToolsPickerMenu(title: "Nhắc nghỉ ngơi", selection: $model.healthReminderMinutes,
+                                         current: model.healthReminderMinutes == 0 ? "Tắt" : "Mỗi \(model.healthReminderMinutes) phút",
+                                         size: .compact) {
+                        Text("Mỗi 30 phút").tag(30)
+                        Text("Mỗi 45 phút (Khuyên dùng)").tag(45)
+                        Text("Mỗi 60 phút").tag(60)
+                        Text("Tắt tính năng này").tag(0)
                     }
-
-                    HStack(spacing: 8) {
-                        Image(systemName: "bell.badge.fill")
-                            .foregroundStyle(.teal)
-                        Text("Khi tới giờ, \(MascotIdentity.name) sẽ nhẹ nhàng chuyển sang hoạt cảnh uống trà và hiển thị lời nhắc: chớp mắt, uống nước ấm và thả lỏng vai.")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(8)
-                    .background(Color.teal.opacity(0.08))
-                    .clipShape(RoundedRectangle(cornerRadius: 6))
                 }
             }
         }
@@ -542,235 +360,171 @@ struct SettingsDashboardView: View {
 
     // MARK: - Section 4: Speech & TTS Settings
     private var speechSettingsSection: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            SpeechSettingsView(manageVoices: { activeSection = .modelStore })
-                .padding(20).transToolsPanel()
-        }
+        SpeechSettingsView(manageVoices: { model.activeSettingsSection = SettingsSection.modelStore.rawValue })
+            .padding(18)
+            .settingsGroupBox()
     }
 
     // MARK: - Section 5: Permissions & Global Hotkeys
     private var permissionsSettingsSection: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            // Permissions
-            settingsCard(title: "Quyền bảo mật hệ thống", icon: "shield.lefthalf.filled", color: .green) {
-                VStack(spacing: 10) {
-                    permissionRow(
-                        title: "Ghi màn hình & Âm thanh hệ thống",
-                        subtitle: "Bắt âm thanh từ Zoom, Teams, Google Meet, YouTube",
-                        icon: "display",
-                        isGranted: model.hasScreenCapturePermission,
-                        onRequest: { model.requestScreenCapturePermission() }
-                    )
-
-                    permissionRow(
-                        title: "Microphone",
-                        subtitle: "Thu âm giọng nói của bạn để phiên dịch song ngữ",
-                        icon: "mic.fill",
-                        isGranted: model.hasMicrophonePermission,
-                        onRequest: { model.requestMicrophonePermission() }
-                    )
-
-                    permissionRow(
-                        title: "Nhận diện giọng nói (Speech Recognition)",
-                        subtitle: "Chuyển đổi âm thanh cuộc họp thành văn bản phụ đề",
-                        icon: "waveform.and.mic",
-                        isGranted: model.hasSpeechRecognitionPermission,
-                        onRequest: { model.requestSpeechRecognitionPermission() }
-                    )
-
-                    permissionRow(
-                        title: "Trợ năng (Accessibility)",
-                        subtitle: "Kích hoạt các phím tắt dịch bôi đen và sửa ngữ pháp",
-                        icon: "hand.raised.fill",
-                        isGranted: model.hasAccessibilityPermission,
-                        onRequest: { model.requestAccessibilityPermission() }
-                    )
-                }
+        VStack(alignment: .leading, spacing: SettingsMetrics.groupSpacing) {
+            SettingsGroup("Quyền bảo mật hệ thống") {
+                permissionRow(
+                    title: "Ghi màn hình & Âm thanh hệ thống",
+                    subtitle: "Bắt âm thanh từ Zoom, Teams, Google Meet, YouTube",
+                    icon: "rectangle.dashed.badge.record", color: .red,
+                    isGranted: model.hasScreenCapturePermission,
+                    onRequest: { model.requestScreenCapturePermission() }
+                )
+                SettingsDivider.afterIcon
+                permissionRow(
+                    title: "Microphone",
+                    subtitle: "Thu âm giọng nói của bạn để phiên dịch song ngữ",
+                    icon: "mic.fill", color: .orange,
+                    isGranted: model.hasMicrophonePermission,
+                    onRequest: { model.requestMicrophonePermission() }
+                )
+                SettingsDivider.afterIcon
+                permissionRow(
+                    title: "Nhận diện giọng nói (Speech Recognition)",
+                    subtitle: "Chuyển đổi âm thanh cuộc họp thành văn bản phụ đề",
+                    icon: "waveform", color: .pink,
+                    isGranted: model.hasSpeechRecognitionPermission,
+                    onRequest: { model.requestSpeechRecognitionPermission() }
+                )
+                SettingsDivider.afterIcon
+                permissionRow(
+                    title: "Trợ năng (Accessibility)",
+                    subtitle: "Kích hoạt các phím tắt dịch bôi đen và sửa ngữ pháp",
+                    icon: "accessibility", color: .blue,
+                    isGranted: model.hasAccessibilityPermission,
+                    onRequest: { model.requestAccessibilityPermission() }
+                )
             }
 
-            // Hotkeys Guide
-            settingsCard(title: "Bảng phím tắt toàn cục (Sử dụng ở bất kỳ đâu)", icon: "command", color: .blue) {
-                VStack(spacing: 8) {
-                    hotkeyItem(key: "Option + D", desc: "Bôi đen từ/câu bất kỳ để dịch tức thì trên bong bóng \(MascotIdentity.name)")
-                    hotkeyItem(key: "Option + S", desc: "Chụp ảnh chọn vùng màn hình và nhận diện văn bản OCR để dịch")
-                    hotkeyItem(key: "Option + E", desc: "Dịch nhanh tiếng Việt sang tiếng Anh theo ngữ cảnh chuyên ngành")
-                    hotkeyItem(key: "Option + F", desc: "Kiểm tra lỗi ngữ pháp và làm mượt câu văn tiếng Anh")
+            SettingsGroup("Phím tắt toàn cục",
+                          footer: "Khi dùng phím tắt, Trans Tools tự sao chép đoạn bôi đen rồi trả lại nội dung Clipboard gốc.") {
+                if !model.hasAccessibilityPermission {
+                    SettingsRow("Cần cấp quyền Trợ năng (Accessibility)",
+                                subtitle: "Để tự sao chép đoạn bôi đen và dán thay thế.",
+                                icon: "exclamationmark.triangle.fill", iconColor: .orange) {
+                        Button("Cấp quyền…") { model.requestAccessibilityPermission() }
+                            .buttonStyle(SettingsActionButtonStyle(prominent: true, height: TransToolsControlSize.compact.height))
+                    }
+                    SettingsDivider()
                 }
+                Group {
+                    hotkeyToggleRow(key: "Option + D / T", desc: "Dịch đoạn bôi đen (tự nhận diện đa ngôn ngữ, giữ nguyên Clipboard)", kind: .translate)
+                    SettingsDivider()
+                    hotkeyToggleRow(key: "Option + F", desc: "Sửa lỗi ngữ pháp và viết lại tự nhiên câu tiếng Anh", kind: .grammar)
+                    SettingsDivider()
+                    hotkeyToggleRow(key: "Option + E", desc: "Dịch nhanh tiếng Việt sang tiếng Anh theo chuyên ngành", kind: .viToEn)
+                    SettingsDivider()
+                    hotkeyToggleRow(key: "Option + S", desc: "Chụp chọn vùng màn hình OCR và dịch tức thì", kind: .ocr)
+                    SettingsDivider()
+                    hotkeyToggleRow(key: "Option + M", desc: "Mở bảng Cuộc họp dưới biểu tượng thanh menu", kind: .openPanel)
+                }
+                .id(hotkeyRevision)
             }
         }
     }
 
     // MARK: - Section 6: System & Updates
     private var systemSettingsSection: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            settingsCard(title: "Phiên bản & Cập nhật", icon: "arrow.triangle.2.circlepath", color: .teal) {
+        VStack(alignment: .leading, spacing: SettingsMetrics.groupSpacing) {
+            SettingsGroup("Phiên bản & Cập nhật") {
                 SettingsUpdateTabView()
+                    .padding(SettingsMetrics.rowInset)
             }
 
-            settingsCard(title: "Khởi động & Trải nghiệm", icon: "power", color: .indigo) {
-                HStack(spacing: 20) {
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text("Tự động mở Trans Tools khi khởi động máy Mac")
-                            .font(.system(size: 13, weight: .medium))
-                        Text("Giúp phím tắt dịch nhanh và Trợ lý \(MascotIdentity.name) luôn sẵn sàng phục vụ bạn.")
-                            .font(.system(size: 11)).foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    Toggle("Tự động mở Trans Tools khi khởi động máy Mac", isOn: Binding(
-                        get: { model.isLaunchAtLoginEnabled },
-                        set: { model.setLaunchAtLogin(enabled: $0) }
-                    ))
-                    .toggleStyle(.switch).labelsHidden().controlSize(.regular)
-                    .fixedSize()
-                }
-
+            SettingsGroup("Khởi động & Trải nghiệm") {
+                SettingsToggleRow("Tự động mở Trans Tools khi khởi động máy Mac",
+                                  subtitle: "Giúp phím tắt dịch nhanh và Trợ lý \(MascotIdentity.name) luôn sẵn sàng phục vụ bạn.",
+                                  icon: "power", iconColor: .gray,
+                                  isOn: Binding(get: { model.isLaunchAtLoginEnabled },
+                                                set: { model.setLaunchAtLogin(enabled: $0) }))
+                SettingsDivider.afterIcon
+                SettingsToggleRow("Chế độ Tiết kiệm hệ thống (Eco Mode)",
+                                  subtitle: "Giảm tần suất làm mới hình ảnh và tự động giải phóng các tab Media không dùng để tiết kiệm pin, CPU & RAM.",
+                                  icon: "leaf.fill", iconColor: .green,
+                                  isOn: $model.isEcoModeEnabled)
             }
         }
     }
 
-    private func mascotStyleButton(_ title: String, icon: String, value: String) -> some View {
-        Button { model.mascotStyle = value } label: {
-            HStack(spacing: 10) {
-                Image(systemName: icon)
-                Text(title).lineLimit(1)
-                Spacer(minLength: 8)
-                if model.mascotStyle == value { Image(systemName: "checkmark.circle.fill") }
+    /// One character choice with a live preview; only the chosen one animates.
+    private func mascotSpeciesCard(_ species: MascotSpecies) -> some View {
+        let selected = MascotSpecies.drawn(model.mascotStyle) == species
+            || (species == .chipChip && MascotSpecies.drawn(model.mascotStyle) == nil)
+        return SettingsMascotCard(title: species.title, tagline: species.tagline, isSelected: selected,
+                                  action: { model.mascotStyle = species.rawValue }) {
+            if species.isDrawn {
+                CritterMascotView(species: species, size: 72, time: selected ? nil : 0)
+            } else {
+                // Chip Chip as it looks today: the current Trans Tools app icon.
+                Image(nsImage: NSApp.applicationIconImage)
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFit()
+                    .frame(width: 68, height: 68)
             }
-            .font(.system(size: 13, weight: .semibold))
-            .padding(.horizontal, 16).padding(.vertical, 12)
-            .frame(maxWidth: .infinity, minHeight: 44)
-            .foregroundStyle(model.mascotStyle == value ? TransToolsTheme.accent : Color.primary)
-            .background(model.mascotStyle == value ? TransToolsTheme.accent.opacity(0.12) : Color.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(model.mascotStyle == value ? TransToolsTheme.accent.opacity(0.45) : Color.primary.opacity(0.1)))
         }
-        .buttonStyle(.plain).textSelection(.disabled).transToolsButtonCursor()
-        .accessibilityAddTraits(model.mascotStyle == value ? .isSelected : [])
     }
 
     // MARK: - Helper Views & Components
 
-    private func settingsCard<Content: View>(title: String, icon: String, color: Color, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(spacing: 10) {
-                Image(systemName: icon)
-                    .font(.system(size: 14, weight: .bold))
-                    .foregroundStyle(TransToolsTheme.accent)
-                Text(title)
-                    .font(.system(size: 13.5, weight: .bold))
-                    .foregroundStyle(.primary)
-            }
-
-            Divider()
-
-            content()
-        }
-        .padding(20)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .transToolsPanel()
-    }
-
-    private func engineRow(title: String, subtitle: String, icon: String, isSelected: Bool, onSelect: @escaping () -> Void) -> some View {
-        Button(action: onSelect) {
-            HStack(spacing: 12) {
-                Image(systemName: icon)
-                    .font(.system(size: 16))
-                    .foregroundStyle(isSelected ? TransToolsTheme.navy : .secondary)
-                    .frame(width: 24)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title)
-                        .font(.system(size: 12.5, weight: isSelected ? .bold : .medium))
-                        .foregroundStyle(isSelected ? .primary : .secondary)
-                    Text(subtitle)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary.opacity(0.8))
-                }
-
-                Spacer()
-
-                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                    .font(.system(size: 16))
-                    .foregroundStyle(isSelected ? TransToolsTheme.navy : Color.secondary.opacity(0.3))
-            }
-            .padding(10)
-            .background(isSelected ? TransToolsTheme.navy.opacity(0.08) : Color.primary.opacity(0.02))
-            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-        }
-        .buttonStyle(.plain).textSelection(.disabled).transToolsButtonCursor()
-    }
-
-    private func permissionRow(title: String, subtitle: String, icon: String, isGranted: Bool, onRequest: @escaping () -> Void) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: icon)
-                .font(.system(size: 14))
-                .foregroundStyle(isGranted ? .green : .orange)
-                .frame(width: 20)
-
-            VStack(alignment: .leading, spacing: 1) {
-                Text(title)
-                    .font(.system(size: 12, weight: .semibold))
-                Text(subtitle)
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
-            }
-
-            Spacer()
-
+    private func permissionRow(title: String, subtitle: String, icon: String, color: Color,
+                               isGranted: Bool, onRequest: @escaping () -> Void) -> some View {
+        SettingsRow(title, subtitle: subtitle, icon: icon, iconColor: color) {
             Group {
-            if isGranted {
-                Text("✓ Đã cấp quyền")
-                    .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle(.green)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(Color.green.opacity(0.12))
-                    .clipShape(Capsule())
-            } else {
-                Button("Cấp quyền") { onRequest() }
-                    .buttonStyle(SettingsActionButtonStyle(prominent: true))
-                    .tint(TransToolsTheme.navy)
-                    .controlSize(.regular)
+                if isGranted {
+                    SettingsStatusLabel(title: "Đã cấp quyền")
+                } else {
+                    Button("Cấp quyền…") { onRequest() }
+                        .buttonStyle(SettingsActionButtonStyle(prominent: true, height: TransToolsControlSize.compact.height))
+                }
             }
-            }.frame(width: 130, alignment: .trailing)
+            .frame(width: SettingsMetrics.trailingColumn, alignment: .trailing)
         }
-        .padding(10)
-        .background(Color.primary.opacity(0.02))
-        .clipShape(RoundedRectangle(cornerRadius: 8))
     }
 
-    private func hotkeyItem(key: String, desc: String) -> some View {
+    private func hotkeyToggleRow(key: String, desc: String, kind: GlobalHotkeyKind) -> some View {
         HStack(spacing: 12) {
-            Text(key)
-                .font(.system(size: 11, weight: .bold, design: .monospaced))
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(TransToolsTheme.navy.opacity(0.12))
-                .foregroundStyle(TransToolsTheme.navy)
-                .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
-
+            SettingsKeyCaps(shortcut: key)
+                .frame(width: 84, alignment: .leading)
             Text(desc)
-                .font(.system(size: 12))
-                .foregroundStyle(.secondary)
-
-            Spacer()
+                .font(.system(size: 13))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+            Toggle(desc, isOn: Binding(
+                get: { GlobalHotkeyManager.isHotkeyEnabled(kind) },
+                set: { newValue in
+                    GlobalHotkeyManager.setHotkeyEnabled(newValue, for: kind)
+                    hotkeyRevision += 1
+                }
+            ))
+            .labelsHidden()
+            .toggleStyle(.switch)
+            .controlSize(.small)
         }
-        .padding(.vertical, 2)
+        .padding(.horizontal, SettingsMetrics.rowInset)
+        .padding(.vertical, SettingsMetrics.rowVertical)
+        .frame(minHeight: SettingsMetrics.rowMinHeight)
     }
 }
 
-typealias SettingsActionButtonStyle = TransToolsActionButtonStyle
+// SettingsActionButtonStyle is defined in SharedCore/Theme.swift
 
 /// A full-width settings row with a consistently aligned trailing switch.
 struct TrailingSettingsToggleStyle: ToggleStyle {
     func makeBody(configuration: Configuration) -> some View {
-        HStack(spacing: 20) {
+        HStack(spacing: 16) {
             configuration.label
                 .frame(maxWidth: .infinity, alignment: .leading)
             Toggle(isOn: configuration.$isOn) { configuration.label }
                 .labelsHidden()
                 .toggleStyle(.switch)
-                .controlSize(.regular)
+                .controlSize(.small)
                 .fixedSize()
         }
         .frame(maxWidth: .infinity, alignment: .leading)

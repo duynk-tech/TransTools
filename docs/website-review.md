@@ -10,10 +10,21 @@ Kiểm tra cục bộ: JavaScript hợp lệ, các tab mới chuyển nội dung
 
 ## Cập nhật tài liệu và nội dung website
 
-README đã viết lại theo luồng Cuộc họp, Dịch nhanh, Sổ tay, Học ngôn ngữ, Trò chuyện và Cài đặt. Website bổ sung các mục Trò chuyện theo chủ đề, Giọng tự nhiên Local và Tách người nói. Hướng dẫn đổi sang tab Trò chuyện riêng, chọn Prompt, quản lý buổi, Dịch Tiếng Việt và giọng Local/AI.
+README đã viết lại theo luồng Cuộc họp, Dịch nhanh, Sổ tay, Học ngôn ngữ, Trò chuyện và Cài đặt. Website bổ sung các mục Trò chuyện theo chủ đề và Giọng tự nhiên Local. Hướng dẫn đổi sang tab Trò chuyện riêng, chọn Prompt, quản lý buổi, Dịch Tiếng Việt và giọng Local/AI.
 
 Giữ ảnh hiện có; chưa chụp lại giao diện mới trong đợt này. Chú thích ảnh đã đổi thành ảnh minh họa, tránh khẳng định ảnh phản ánh đầy đủ trạng thái app mới nhất. Không phát hành gói ZIP/DMG hoặc tạo tag mới trong lần push này. Kiểm tra cú pháp JavaScript và liên kết/tài nguyên HTML đạt.
 
 ## 04/10/2026 — cập nhật tính năng và ảnh
 
 Đổi tên hiển thị sang Trans Tools. Bổ sung Đọc văn bản/xuất audio, chọn model từ nhà cung cấp, giọng theo ngôn ngữ và Lưu trữ & Dữ liệu. Chụp trực tiếp chín màn hình từ app đã cài: Cuộc họp, Dịch nhanh, Đọc văn bản, Hôm nay, Chữ & Viết, Trò chuyện, Dịch & Phụ đề, Giọng đọc, Lưu trữ. Gallery dùng tám màn hình mới; không đăng ảnh Sổ tay chứa dữ liệu cá nhân. Giữ mô tả Sổ tay/từ vựng trong nội dung; ảnh gallery cũ không còn được sử dụng. Không tạo bản phát hành app mới.
+
+
+## Website refresh · 07/10/2026
+
+- New mint app icon and consistent mint controls, with no movement on button hover.
+- Re-captured 13 app screens through native UI: meeting, conversation, quick translation, reader, learning, alphabet, notebook, vocabulary, voice settings, personal voice library, model manager, storage, settings.
+- Notebook image contains only a short public test-audio example, filtered to one sentence. No API keys, private conversations, or voice recordings appear.
+- Added a dedicated Conversation section, retaining the 12-screen feature gallery.
+- Rewrote Chip Chip as animated scenes and practical shortcuts, avoiding childish descriptions.
+- Screenshots reflect the current installed development app; the page discloses that some improvements are being prepared for the next update. Download version remains v1.4.2.
+- Both download assets verified in GitHub release v1.4.2; installers are not uploaded to Vercel. Windows remains labeled as a preview pending direct Windows 10/11 validation.

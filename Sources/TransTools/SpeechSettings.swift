@@ -1,3 +1,4 @@
+import SharedCore
 import SwiftUI
 import AVFoundation
 
@@ -47,54 +48,56 @@ struct SpeechSettingsView: View {
                 }.buttonStyle(TransToolsActionButtonStyle())
             }
             settingsRow("Ngôn ngữ") {
-                Picker("Ngôn ngữ", selection: $language) {
+                TransToolsPickerMenu(title: "Ngôn ngữ", selection: $language, current: language.displayName, fill: true) {
                     ForEach(AppLanguage.allCases) { lang in Text(lang.displayName).tag(lang) }
-                }.labelsHidden().controlSize(.large)
+                }
             }
             settingsRow("Bộ giọng") {
-                Picker("Bộ giọng", selection: Binding(
+                TransToolsPickerMenu(title: "Bộ giọng", selection: Binding(
                     get: { let _ = routingRevision; return LanguageVoicePreferences.selection(for: language.speechLocale) },
                     set: { LanguageVoicePreferences.set($0, for: language.speechLocale); routingRevision += 1; refreshModelVoices() }
-                )) {
+                ), current: { let _ = routingRevision; return LanguageVoicePreferences.selection(for: language.speechLocale).title }(), fill: true) {
                     ForEach(LanguageVoiceEngine.allCases.filter { $0.supports(language.speechLocale) }) { engine in
                         Text(engine.title + (engine.externalModel.map { $0.isInstalled ? "" : " · Chưa cài" } ?? "")).tag(engine)
                     }
-                }.labelsHidden().controlSize(.large)
+                }
             }
             Text("Lưu lựa chọn cho từng ngôn ngữ. Nếu bộ giọng chưa có, ứng dụng dùng giọng dự phòng.")
-                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                .font(.caption).foregroundStyle(.glassSecondary).fixedSize(horizontal: false, vertical: true)
             if let model = configuredEngine.externalModel {
                 settingsRow("Giọng đọc") {
-                    Picker("Giọng đọc", selection: Binding(
+                    TransToolsPickerMenu(title: "Giọng đọc", selection: Binding(
                         get: { model.selectedVoice(for: language.speechLocale) },
                         set: { UserDefaults.standard.set($0, forKey: "TTS_" + model.rawValue + "_Voice_" + LanguageVoicePreferences.code(language.speechLocale)); routingRevision += 1 }
-                    )) {
+                    ), current: { let _ = routingRevision; let id = model.selectedVoice(for: language.speechLocale)
+                        return modelVoices.first { $0.id == id }?.displayTitle ?? (modelVoices.isEmpty ? "Chưa tải mô hình" : id) }(), fill: true) {
                         if modelVoices.isEmpty { Text("Chưa tải mô hình").tag(model.defaultVoice) }
                         ForEach(modelVoices) { voice in Text(voice.displayTitle).tag(voice.id) }
-                    }.labelsHidden().controlSize(.large).disabled(!model.isInstalled)
+                    }.disabled(!model.isInstalled)
                 }
                 Text("Chọn giọng có sẵn hoặc giọng của bạn đã lưu.")
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    .font(.caption).foregroundStyle(.glassSecondary).fixedSize(horizontal: false, vertical: true)
             }
             Divider().padding(.vertical, 4)
             Text("Điều chỉnh").font(.headline)
             settingsRow(configuredEngine == .system ? "Giọng" : "Giọng dự phòng") {
-                Picker("Giọng", selection: voiceSelection) {
+                TransToolsPickerMenu(title: "Giọng", selection: voiceSelection,
+                                     current: voices.first { $0.id == voiceSelection.wrappedValue }?.displayName ?? "Tự động chọn giọng phù hợp", fill: true) {
                     Text("Tự động chọn giọng phù hợp").tag("")
                     ForEach(voices) { voice in Text(voice.displayName).tag(voice.id) }
-                }.labelsHidden().controlSize(.large)
+                }
             }
             if configuredEngine == .system || configuredEngine == .local {
             settingsRow("Phong cách") {
-                Picker("Phong cách", selection: $tts.voiceTone) {
+                TransToolsPickerMenu(title: "Phong cách", selection: $tts.voiceTone, current: tts.voiceTone.title, fill: true) {
                     ForEach(VoiceTone.allCases) { tone in Text(tone.title).tag(tone) }
-                }.labelsHidden().controlSize(.large)
+                }
             }
             }
             settingsRow("Tốc độ đọc") {
                 VStack(spacing: 4) {
                     MintSpeechSlider(value: $draftRate, range: 0.3...0.75, step: 0.01, label: "Tốc độ đọc") { tts.speechRate = draftRate }
-                    HStack { Text("Chậm"); Spacer(); Text("Nhanh") }.font(.caption).foregroundStyle(.secondary)
+                    HStack { Text("Chậm"); Spacer(); Text("Nhanh") }.font(.caption).foregroundStyle(.glassSecondary)
                 }
             }
             settingsRow("Âm lượng") {
@@ -122,12 +125,12 @@ struct SpeechSettingsView: View {
             }
             .buttonStyle(SpeechSettingsButtonStyle())
             Text("Tốc độ và âm lượng được lưu khi thả thanh kéo. Để trống ô nghe thử để dùng câu mẫu.")
-                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                .font(.caption).foregroundStyle(.glassSecondary).fixedSize(horizontal: false, vertical: true)
             if let voice = currentVoice, configuredEngine == .system {
-                Text("Giọng đang dùng: \(voice.name) · \(voice.language)").font(.caption).foregroundStyle(.secondary)
+                Text("Giọng đang dùng: \(voice.name) · \(voice.language)").font(.caption).foregroundStyle(.glassSecondary)
                 if voice.quality == .default {
                     Text("Máy hiện dùng giọng tiêu chuẩn. Tải giọng Nâng cao hoặc Cao cấp trong Cài đặt hệ thống để nghe tự nhiên hơn.")
-                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        .font(.caption).foregroundStyle(.glassSecondary).fixedSize(horizontal: false, vertical: true)
                 }
             }
             if voices.isEmpty {
@@ -140,9 +143,9 @@ struct SpeechSettingsView: View {
         .tint(TransToolsTheme.accent)
         .sheet(isPresented: $showManager) {
             VStack(alignment: .leading) {
-                HStack { Text("Quản lý bộ giọng").font(.title2.bold()); Spacer(); Button("Xong") { showManager = false }.buttonStyle(TransToolsActionButtonStyle()) }
+                HStack { Text("Quản lý bộ giọng").font(.title2.bold()); Spacer(); Button("Đóng") { showManager = false }.buttonStyle(TransToolsActionButtonStyle()) }
                 ScrollView { ModelStoreView() }
-            }.padding(24).frame(width: 760, height: 650)
+            }.padding(TransToolsLayout.page).transToolsSheetSize(width: 760, height: 650)
         }
         .onChange(of: language) { _, _ in refreshModelVoices() }
         .onChange(of: personalVoices.revision) { _, _ in routingRevision += 1; refreshModelVoices() }
@@ -152,12 +155,16 @@ struct SpeechSettingsView: View {
             draftRate = tts.speechRate; draftVolume = tts.speechVolume
             voices = tts.availableVoices(for: language.speechLocale)
             currentVoice = tts.bestVoice(for: language.speechLocale)
+            // Load the voice now so "Nghe thử" starts without a model load.
+            tts.prewarm(language: language)
         }
         .onChange(of: language) { _ in
             tts.stopPreview()
             voices = tts.availableVoices(for: language.speechLocale)
             currentVoice = tts.bestVoice(for: language.speechLocale)
+            tts.prewarm(language: language)
         }
+        .onChange(of: routingRevision) { _, _ in tts.prewarm(language: language) }
         .onChange(of: tts.selectedVoiceID) { _ in
             tts.stopPreview()
             currentVoice = tts.bestVoice(for: language.speechLocale)

@@ -7,13 +7,13 @@ enum LiveTranslationPacing: String, CaseIterable, Identifiable {
         switch self { case .fast: return "Nhanh"; case .balanced: return "Cân bằng"; case .contextual: return "Đủ ngữ cảnh" }
     }
     var pause: TimeInterval {
-        switch self { case .fast: return 0.08; case .balanced: return 0.12; case .contextual: return 0.45 }
+        switch self { case .fast: return 0.05; case .balanced: return 0.09; case .contextual: return 0.36 }
     }
     var maximumWait: TimeInterval {
-        switch self { case .fast: return 0.25; case .balanced: return 0.45; case .contextual: return 1.0 }
+        switch self { case .fast: return 0.18; case .balanced: return 0.30; case .contextual: return 0.85 }
     }
     private var fragmentPause: TimeInterval {
-        switch self { case .fast: return 0.12; case .balanced: return 0.18; case .contextual: return 0.45 }
+        switch self { case .fast: return 0.09; case .balanced: return 0.14; case .contextual: return 0.36 }
     }
     func ready(text: String, quiet: TimeInterval, elapsed: TimeInterval) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)

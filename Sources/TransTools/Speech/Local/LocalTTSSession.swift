@@ -7,14 +7,23 @@ public final class LocalTTSSession: @unchecked Sendable {
     private var memoryPressureSource: DispatchSourceMemoryPressure?
     private init() {
         let source = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .global(qos: .utility))
-        source.setEventHandler { Task { await SupertonicSession.shared.release() } }
+        source.setEventHandler { [weak source] in
+            guard OfflineVoiceResidency.shouldRelease(on: source?.data ?? .critical) else { return }
+            Task { await SupertonicSession.shared.release() }
+        }
         source.resume()
         memoryPressureSource = source
     }
     deinit { memoryPressureSource?.cancel() }
-    public func warmUpIfNeeded() async throws {
-        try await SupertonicSession.shared.prepare(directory: LocalTTSModelManager.defaultActiveModelDirectory)
+    public func warmUpIfNeeded(language: String = "vi") async throws {
+        let directory = LocalTTSModelManager.defaultActiveModelDirectory
+        guard !(await SupertonicSession.shared.isLoaded) else { return }
+        try await SupertonicSession.shared.prepare(directory: directory)
+        // The first inference after loading is slower; prime it off the read path.
+        let code = LanguageVoicePreferences.code(language)
+        _ = try? await SupertonicSession.shared.synthesize(text: code == "vi" ? "Xin chào." : "Hello.", language: code, directory: directory, speed: 1)
     }
+    public func keepWarm(seconds: Double) async { await SupertonicSession.shared.keepWarm(seconds: seconds) }
     public func releaseAndWait() async { await SupertonicSession.shared.release() }
     public func releaseResources() { Task { await SupertonicSession.shared.release() } }
 

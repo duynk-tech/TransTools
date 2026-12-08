@@ -113,9 +113,18 @@ final class AudioCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         return false
     }
 
+    private func preferredDisplay(in displays: [SCDisplay]) -> SCDisplay? {
+        let activeDisplayID = (NSScreen.main?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
+        if let activeDisplayID, let matched = displays.first(where: { $0.displayID == activeDisplayID }) {
+            return matched
+        }
+        let mainID = CGMainDisplayID()
+        return displays.first(where: { $0.displayID == mainID }) ?? displays.first
+    }
+
     func start(applicationID: String) async throws {
         let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)
-        guard let display = content.displays.first else {
+        guard let display = preferredDisplay(in: content.displays) else {
             throw NSError(domain: "Capture", code: 2, userInfo: [NSLocalizedDescriptionKey: "Không tìm thấy màn hình. Kiểm tra quyền Screen & System Audio Recording."])
         }
 
@@ -141,8 +150,9 @@ final class AudioCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         config.excludesCurrentProcessAudio = true
         config.sampleRate = 16000
         config.channelCount = 1
-        config.width = 16
-        config.height = 16
+        config.width = 2
+        config.height = 2
+        config.queueDepth = 1
         config.minimumFrameInterval = CMTime(value: 1, timescale: 1)
         let newStream = SCStream(filter: filter, configuration: config, delegate: self)
         try newStream.addStreamOutput(self, type: .audio, sampleHandlerQueue: queue)
@@ -153,7 +163,7 @@ final class AudioCapture: NSObject, SCStreamOutput, SCStreamDelegate {
 
     func startSystemAudio() async throws {
         let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)
-        guard let display = content.displays.first else {
+        guard let display = preferredDisplay(in: content.displays) else {
             throw NSError(domain: "Capture", code: 2, userInfo: [NSLocalizedDescriptionKey: "Không tìm thấy màn hình. Kiểm tra quyền Screen & System Audio Recording."])
         }
         // Capture entire display audio (all apps) but exclude our own process
@@ -165,8 +175,9 @@ final class AudioCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         config.excludesCurrentProcessAudio = true
         config.sampleRate = 16000
         config.channelCount = 1
-        config.width = 16
-        config.height = 16
+        config.width = 2
+        config.height = 2
+        config.queueDepth = 1
         config.minimumFrameInterval = CMTime(value: 1, timescale: 1)
         let newStream = SCStream(filter: filter, configuration: config, delegate: self)
         try newStream.addStreamOutput(self, type: .audio, sampleHandlerQueue: queue)
@@ -175,9 +186,22 @@ final class AudioCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         catch { stream = nil; throw error }
     }
 
-    func startMicrophone() throws {
+    var isMicrophoneRunning: Bool { engine != nil }
+
+    /// `voiceProcessing` turns on the system echo canceller, used while the partner's
+    /// audio plays through the speakers (research.md R2). It changes the input format,
+    /// so the tap reads the format after enabling it.
+    func startMicrophone(voiceProcessing: Bool = false) throws {
         let newEngine = AVAudioEngine()
         let input = newEngine.inputNode
+        if voiceProcessing {
+            do {
+                try input.setVoiceProcessingEnabled(true)
+                // Keep the meeting app's audio at full volume while the canceller runs.
+                input.voiceProcessingOtherAudioDuckingConfiguration =
+                    AVAudioVoiceProcessingOtherAudioDuckingConfiguration(enableAdvancedDucking: false, duckingLevel: .min)
+            } catch { print("[Capture] Voice processing unavailable: \(error.localizedDescription)") }
+        }
         input.installTap(onBus: 0, bufferSize: 1024, format: input.outputFormat(forBus: 0)) { [weak self] buffer, _ in
             self?.onMicrophone?(buffer)
         }

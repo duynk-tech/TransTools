@@ -2,6 +2,9 @@
 
 Ngày: 03/10/2026. Phạm vi: giao diện macOS, không thay đổi dữ liệu học tập.
 
+> Tài liệu lịch sử. Quy chuẩn hiện tại dùng control 28/32/36 pt, không còn áp dụng
+> mức tối thiểu 40 pt bên dưới. Xem [đợt rà 02/11/2026](validation/macos-ui-2026-11-02.md).
+
 ## Các chỉnh sửa
 
 | Khu vực | Điều chỉnh | Kiểm tra |

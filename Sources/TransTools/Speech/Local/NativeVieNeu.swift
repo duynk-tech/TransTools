@@ -14,6 +14,13 @@ final class NativeVieNeu {
         for _ in 0..<5 { source.deleteLastPathComponent() }
         return source.appendingPathComponent("Resources/SpeechNative")
     }
+    /// Loads and primes the model before the first read (no audio is played).
+    func prewarm(voice: String) async {
+        guard ExternalTTSModel.vieneu.isInstalled else { return }
+        try? await VieNeuSession.shared.prepare(directory: ExternalTTSModel.vieneu.directory, resources: Self.resources, voice: voice)
+    }
+    func release() async { await VieNeuSession.shared.release() }
+    func keepWarm(seconds: Double) async { await VieNeuSession.shared.keepWarm(seconds: seconds) }
     func synthesize(text: String, voice: String, options: TTSOptions,
                     onChunk: (@Sendable (TTSAudioResult) async throws -> Void)?) async throws -> TTSAudioResult {
         let capture = NativeAudioCapture()

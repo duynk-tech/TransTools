@@ -11,12 +11,21 @@ public actor SupertonicSession {
 
     private var idleReleaseTask: Task<Void, Never>?
     private var lease = UUID()
+    private var idleSeconds: UInt64 = 120
+
+    /// How long an idle model stays loaded (e.g. longer while a meeting reads captions aloud).
+    public func keepWarm(seconds: Double) {
+        idleSeconds = UInt64(max(10, min(3600, seconds)))
+        if model != nil { retainUntilIdle() }
+    }
+    public var isLoaded: Bool { model != nil }
 
     private func retainUntilIdle() {
         idleReleaseTask?.cancel()
         let token = UUID(); lease = token
+        let seconds = idleSeconds
         idleReleaseTask = Task { [weak self] in
-            do { try await Task.sleep(nanoseconds: 120_000_000_000) } catch { return }
+            do { try await Task.sleep(nanoseconds: seconds * 1_000_000_000) } catch { return }
             await self?.releaseIfIdle(token)
         }
     }

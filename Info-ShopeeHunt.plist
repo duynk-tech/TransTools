@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>ShopeeHunt</string>
+<key>CFBundleIdentifier</key><string>local.mactools.shopeehunt</string>
+<key>CFBundleName</key><string>Săn Shopee</string>
+<key>CFBundleDisplayName</key><string>Săn Shopee</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>NSHighResolutionCapable</key><true/>
+<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleShortVersionString</key><string>2.0.0</string>
+<key>LSMinimumSystemVersion</key><string>14.0</string>
+<key>CFBundleIconFile</key><string>AppIcon</string>
+<key>NSScreenCaptureUsageDescription</key><string>Săn Shopee cần quyền ghi màn hình để đọc màn hình iPhone Mirroring và kiểm tra giá/mã trên App Shopee.</string>
+<key>NSLocalNetworkUsageDescription</key><string>Săn Shopee cần quyền mạng nội bộ để kết nối không dây tới WebDriverAgent trên iPhone.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_sanshopee._tcp</string>
+	</array>
+</dict></plist>

@@ -16,7 +16,7 @@ struct PronunciationSourceView: View {
             HStack(spacing: 16) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(title).font(.headline)
-                    Text(guidance).font(.caption).foregroundStyle(.secondary)
+                    Text(guidance).font(.caption).foregroundStyle(.glassSecondary)
                 }
                 Spacer()
                 if loading { ProgressView().controlSize(.small) }
@@ -24,7 +24,7 @@ struct PronunciationSourceView: View {
                 Button("Đóng") { dismiss() }.keyboardShortcut(.cancelAction)
             }.padding(16)
             Text("Nếu trang yêu cầu xác minh hoặc không phát được audio, chọn Mở trình duyệt. App không tự vượt bước xác minh của nguồn.")
-                .font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+                .font(.caption).foregroundStyle(.glassSecondary).frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 16).padding(.bottom, 10)
             Divider()
             if failed {

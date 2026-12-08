@@ -2,6 +2,7 @@ import XCTest
 import AVFoundation
 import CryptoKit
 @testable import TransTools
+@testable import SharedCore
 import LocalSpeechBackend
 
 final class LocalTTSTests: XCTestCase {

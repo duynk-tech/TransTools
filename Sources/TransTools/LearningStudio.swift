@@ -1,3 +1,4 @@
+import SharedCore
 import SwiftUI
 import AppKit
 
@@ -44,7 +45,7 @@ struct LearningStudioView<Content: View>: View {
             HStack(alignment: .center, spacing: 20) {
                 VStack(alignment: .leading, spacing: 5) {
                     Text("Nền tảng · \(language.displayName)").font(.system(size: 22, weight: .bold))
-                    Text(subtitle).font(.callout).foregroundStyle(.secondary)
+                    Text(subtitle).font(.callout).foregroundStyle(.glassSecondary)
                 }
                 Spacer(minLength: 12)
                 HStack(spacing: 4) {
@@ -73,7 +74,7 @@ struct LearningStudioView<Content: View>: View {
             Label(title, systemImage: icon).font(.system(size: 12, weight: .semibold))
                 .padding(.horizontal, 14).padding(.vertical, 10)
                 .background(active ? Color(nsColor: .controlBackgroundColor) : .clear, in: RoundedRectangle(cornerRadius: 10))
-                .foregroundStyle(active ? TransToolsTheme.accent : .secondary)
+                .foregroundStyle(active ? TransToolsTheme.accent : .glassSecondary)
         }.buttonStyle(.plain)
     }
 }
@@ -120,7 +121,6 @@ final class LearningCoachWindow: NSObject, NSWindowDelegate {
     private var panel: NSPanel?
     private weak var model: MeetingModel?
     private var mascotWasVisible = false
-    private var mainWasVisible = false
     private var onClose: (() -> Void)?
     private var observers: [NSObjectProtocol] = []
 
@@ -128,7 +128,6 @@ final class LearningCoachWindow: NSObject, NSWindowDelegate {
         if let panel { panel.makeKeyAndOrderFront(nil); return }
         self.model = model
         self.onClose = onClose
-        mainWasVisible = model.mainWindow?.isVisible == true
         mascotWasVisible = model.isFloatingMascotVisible
         model.beginChipChipLearning()
         let window = LearningBoardPanel(contentRect: NSRect(x: 0, y: 0, width: 660, height: 540),
@@ -153,7 +152,6 @@ final class LearningCoachWindow: NSObject, NSWindowDelegate {
             }
         }
         window.makeKeyAndOrderFront(nil)
-        model.mainWindow?.orderOut(nil)
     }
 
     private func positionBoard() {
@@ -176,8 +174,6 @@ final class LearningCoachWindow: NSObject, NSWindowDelegate {
         observers = []
         panel = nil
         model?.endChipChipLearning(hideMascot: !mascotWasVisible)
-        if mainWasVisible { model?.showMainWindow() }
-        mainWasVisible = false
         model = nil
         let callback = onClose; onClose = nil
         callback?()
@@ -204,7 +200,7 @@ struct ChipChipWhiteboard: View {
             HStack {
                 Text(coach.language.displayName).font(.caption.weight(.semibold)).foregroundStyle(TransToolsTheme.accent)
                 Spacer()
-                Text(audio.isSpeaking ? "Đang nghe mẫu…" : "Nghe · Nhắc lại · Viết").font(.caption).foregroundStyle(.secondary)
+                Text(audio.isSpeaking ? "Đang nghe mẫu…" : "Nghe · Nhắc lại · Viết").font(.caption).foregroundStyle(.glassSecondary)
             }
             ProgressView(value: Double(coach.position), total: Double(max(1, coach.total)))
                 .tint(TransToolsTheme.accent).accessibilityLabel("Tiến trình bài học")

@@ -1,6 +1,7 @@
 import Foundation
 import Combine
 import AppKit
+import SharedCore
 
 @MainActor final class MP3EncoderInstaller: ObservableObject {
     static let shared = MP3EncoderInstaller()

@@ -1,0 +1,83 @@
+{
+  "label": "idle-main-visible-mascot-on",
+  "pid": 41374,
+  "durationSeconds": 60.15,
+  "cpuAverage": 2.23,
+  "cpuPeak5Seconds": 9.98,
+  "ramMinMB": 171.47,
+  "ramMaxMB": 187.41,
+  "samples": [
+    {
+      "elapsedSeconds": 5.0,
+      "cpuPercentOneCore": 6.79,
+      "residentMB": 181.53,
+      "threads": 0
+    },
+    {
+      "elapsedSeconds": 10.02,
+      "cpuPercentOneCore": 0.4,
+      "residentMB": 175.81,
+      "threads": 0
+    },
+    {
+      "elapsedSeconds": 15.03,
+      "cpuPercentOneCore": 0.4,
+      "residentMB": 175.78,
+      "threads": 0
+    },
+    {
+      "elapsedSeconds": 20.05,
+      "cpuPercentOneCore": 0.2,
+      "residentMB": 174.47,
+      "threads": 0
+    },
+    {
+      "elapsedSeconds": 25.06,
+      "cpuPercentOneCore": 6.98,
+      "residentMB": 174.56,
+      "threads": 0
+    },
+    {
+      "elapsedSeconds": 30.07,
+      "cpuPercentOneCore": 0.4,
+      "residentMB": 174.45,
+      "threads": 0
+    },
+    {
+      "elapsedSeconds": 35.08,
+      "cpuPercentOneCore": 0.2,
+      "residentMB": 173.48,
+      "threads": 0
+    },
+    {
+      "elapsedSeconds": 40.1,
+      "cpuPercentOneCore": 0.4,
+      "residentMB": 171.47,
+      "threads": 0
+    },
+    {
+      "elapsedSeconds": 45.11,
+      "cpuPercentOneCore": 9.98,
+      "residentMB": 187.41,
+      "threads": 0
+    },
+    {
+      "elapsedSeconds": 50.12,
+      "cpuPercentOneCore": 0.4,
+      "residentMB": 187.3,
+      "threads": 0
+    },
+    {
+      "elapsedSeconds": 55.13,
+      "cpuPercentOneCore": 0.2,
+      "residentMB": 185.16,
+      "threads": 0
+    },
+    {
+      "elapsedSeconds": 60.15,
+      "cpuPercentOneCore": 0.4,
+      "residentMB": 185.16,
+      "threads": 0
+    }
+  ]
+}

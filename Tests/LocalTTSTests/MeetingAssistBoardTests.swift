@@ -1,5 +1,6 @@
 import XCTest
 @testable import TransTools
+@testable import SharedCore
 final class MeetingAssistBoardTests: XCTestCase {
     @MainActor func testNewSessionClearsHiddenPanelResultsAndInvalidatesOldRequests() throws {
         let store = MeetingAssistantDraftStore()

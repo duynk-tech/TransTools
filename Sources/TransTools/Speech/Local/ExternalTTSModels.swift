@@ -109,13 +109,17 @@ final class ExternalTTSModelManager: ObservableObject {
     @Published private(set) var status = ""
     @Published private(set) var revision = 0
     @Published private(set) var lastError: String?
+    /// Model of the latest install run; `status` and `lastError` describe this model only.
+    @Published private(set) var lastModel: ExternalTTSModel?
     private var task: Task<Void, Never>?
     private var operation: TTSInstallOperation?
     private init() {}
     nonisolated static var resources: URL? { Bundle.main.resourceURL?.appendingPathComponent("SpeechRuntime") }
+    /// A failed Qwen install must not mark VieNeu as failed, and vice versa.
+    func error(for model: ExternalTTSModel) -> String? { lastModel == model ? lastError : nil }
     func install(_ model: ExternalTTSModel) {
         guard installing == nil, !TTSEngineRouter.shared.isProcessing, !TTSService.shared.isSpeaking, model.availableOnDevice else { return }
-        lastError = nil
+        lastError = nil; lastModel = model
         installing = model; status = model == .vieneu ? "Đang chuẩn bị VieNeu native…" : "Đang chuẩn bị môi trường riêng…"
         let operation = TTSInstallOperation(); self.operation = operation
         task = Task {

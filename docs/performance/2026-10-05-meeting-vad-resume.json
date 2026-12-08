@@ -1,0 +1,45 @@
+{
+  "label": "meeting-vad-resume",
+  "pid": 15222,
+  "platform": "macOS-27.0.1-arm64-arm-64bit",
+  "binarySHA256": "eab0612be56a87273efc56b0cafc8d61dcc86fad6da928dc057b5e60508deca6",
+  "complete": true,
+  "error": null,
+  "durationSeconds": 30.0,
+  "cpuAverage": 25.0,
+  "cpuPeak5Seconds": 42.29,
+  "ramMinMB": 114.45,
+  "ramMaxMB": 155.56,
+  "samples": [
+    {
+      "elapsedSeconds": 5.0,
+      "cpuPercentOneCore": 37.39,
+      "residentMB": 153.17
+    },
+    {
+      "elapsedSeconds": 10.01,
+      "cpuPercentOneCore": 35.51,
+      "residentMB": 155.56
+    },
+    {
+      "elapsedSeconds": 15.03,
+      "cpuPercentOneCore": 2.0,
+      "residentMB": 114.45
+    },
+    {
+      "elapsedSeconds": 20.04,
+      "cpuPercentOneCore": 42.29,
+      "residentMB": 139.86
+    },
+    {
+      "elapsedSeconds": 25.05,
+      "cpuPercentOneCore": 31.53,
+      "residentMB": 143.81
+    },
+    {
+      "elapsedSeconds": 30.0,
+      "cpuPercentOneCore": 1.01,
+      "residentMB": 140.45
+    }
+  ]
+}

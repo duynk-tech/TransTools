@@ -1,5 +1,6 @@
 import XCTest
 @testable import TransTools
+@testable import SharedCore
 
 private final class AssistantMockProtocol: URLProtocol {
     private var pending: DispatchWorkItem?

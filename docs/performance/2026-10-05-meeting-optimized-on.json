@@ -1,0 +1,75 @@
+{
+  "label": "meeting-optimized-on",
+  "pid": 99074,
+  "platform": "macOS-27.0.1-arm64-arm-64bit",
+  "binarySHA256": "aa33ccce2c385871e3ae8ff65d818ab1453398c090bb3f4a33701c352fad4063",
+  "complete": true,
+  "error": null,
+  "durationSeconds": 60.0,
+  "cpuAverage": 37.72,
+  "cpuPeak5Seconds": 50.5,
+  "ramMinMB": 152.84,
+  "ramMaxMB": 170.3,
+  "samples": [
+    {
+      "elapsedSeconds": 5.0,
+      "cpuPercentOneCore": 25.6,
+      "residentMB": 163.56
+    },
+    {
+      "elapsedSeconds": 10.01,
+      "cpuPercentOneCore": 36.9,
+      "residentMB": 153.91
+    },
+    {
+      "elapsedSeconds": 15.02,
+      "cpuPercentOneCore": 35.53,
+      "residentMB": 152.84
+    },
+    {
+      "elapsedSeconds": 20.03,
+      "cpuPercentOneCore": 45.73,
+      "residentMB": 156.33
+    },
+    {
+      "elapsedSeconds": 25.04,
+      "cpuPercentOneCore": 32.74,
+      "residentMB": 156.81
+    },
+    {
+      "elapsedSeconds": 30.05,
+      "cpuPercentOneCore": 38.9,
+      "residentMB": 158.33
+    },
+    {
+      "elapsedSeconds": 35.07,
+      "cpuPercentOneCore": 40.3,
+      "residentMB": 170.3
+    },
+    {
+      "elapsedSeconds": 40.08,
+      "cpuPercentOneCore": 32.91,
+      "residentMB": 157.75
+    },
+    {
+      "elapsedSeconds": 45.09,
+      "cpuPercentOneCore": 50.5,
+      "residentMB": 161.06
+    },
+    {
+      "elapsedSeconds": 50.1,
+      "cpuPercentOneCore": 34.71,
+      "residentMB": 161.27
+    },
+    {
+      "elapsedSeconds": 55.11,
+      "cpuPercentOneCore": 33.72,
+      "residentMB": 161.61
+    },
+    {
+      "elapsedSeconds": 60.0,
+      "cpuPercentOneCore": 45.21,
+      "residentMB": 162.23
+    }
+  ]
+}

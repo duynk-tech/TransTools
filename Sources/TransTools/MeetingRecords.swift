@@ -9,6 +9,8 @@ struct MeetingSession: Identifiable, Codable, Equatable {
     var notes: String
     var captions: [CaptionRecord]
     var conversationProfile: ConversationTopicProfile?
+    /// Streams of a two-stream meeting; nil for single-stream sessions (use `audioSource`).
+    var streams: [MeetingStreamConfig]?
 
     init(
         id: UUID = UUID(),
@@ -18,7 +20,8 @@ struct MeetingSession: Identifiable, Codable, Equatable {
         audioSource: String,
         notes: String = "",
         captions: [CaptionRecord],
-        conversationProfile: ConversationTopicProfile? = nil
+        conversationProfile: ConversationTopicProfile? = nil,
+        streams: [MeetingStreamConfig]? = nil
     ) {
         self.id = id
         self.title = title
@@ -28,6 +31,7 @@ struct MeetingSession: Identifiable, Codable, Equatable {
         self.notes = notes
         self.captions = captions
         self.conversationProfile = conversationProfile
+        self.streams = streams
     }
 }
 
@@ -46,4 +50,10 @@ struct CaptionRecord: Identifiable, Codable, Equatable {
     var sourceRevision: Int? = nil
     var translationSource: String? = nil
     var translationRevision: Int? = nil
+    // Two-stream fields (contracts/session-record.md); absent in older notebooks.
+    var streamRole: MeetingStreamRole? = nil
+    var echoSuspected: Bool? = nil
+    var latency: CaptionLatency? = nil
+
+    var isEchoSuspected: Bool { echoSuspected ?? false }
 }

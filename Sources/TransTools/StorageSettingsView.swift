@@ -1,3 +1,4 @@
+import SharedCore
 import SwiftUI
 import AppKit
 
@@ -84,55 +85,35 @@ struct StorageSettingsView: View {
         ]
     }
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            HStack {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(size(entries.reduce(0) { $0 + $1.bytes })).font(.system(size: 28, weight: .bold))
-                    Text("Dung lượng tệp của các nhóm bên dưới").font(.caption).foregroundStyle(.secondary)
-                }
-                Spacer()
-                if scanning { ProgressView().controlSize(.small) }
-                Button { refresh() } label: { Label("Làm mới", systemImage: "arrow.clockwise") }
-                    .buttonStyle(SettingsActionButtonStyle()).disabled(scanning || cleaning)
-            }
-            .padding(20).background(TransToolsTheme.mint, in: RoundedRectangle(cornerRadius: 14))
-            Text("Dọn từng nhóm sẽ chuyển dữ liệu vào Thùng rác. Sổ tay, từ vựng và API key không bị xóa khi dọn cache. Dung lượng ổ đĩa được giải phóng sau khi bạn làm trống Thùng rác.")
-                .font(.callout).foregroundStyle(.secondary)
-            if busy { Label("Dừng phiên đang chạy, phần đọc hoặc tải mô hình trước khi dọn.", systemImage: "info.circle").font(.caption).foregroundStyle(.secondary) }
-            ForEach(entries) { entry in
-                HStack(alignment: .center, spacing: 16) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(entry.title).font(.headline)
-                        Text(entry.detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                        Text(entry.scanError ?? (entry.exists ? "\(size(entry.bytes)) · \(entry.files) tệp" : "Chưa có dữ liệu"))
-                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                    }.frame(maxWidth: .infinity, alignment: .leading)
-                    HStack(spacing: 8) {
-                    Button { NSWorkspace.shared.activateFileViewerSelecting([entry.url]) } label: {
-                        Image(systemName: "folder").frame(width: 18)
+        VStack(alignment: .leading, spacing: SettingsMetrics.groupSpacing) {
+            SettingsGroup(footer: "Dọn từng nhóm sẽ chuyển dữ liệu vào Thùng rác. Sổ tay, từ vựng và API key không bị xóa khi dọn cache. Dung lượng ổ đĩa được giải phóng sau khi bạn làm trống Thùng rác.") {
+                HStack(alignment: .center, spacing: 14) {
+                    SettingsIconBadge(symbol: "internaldrive.fill", color: SettingsSection.storage.badgeColor, size: 40)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(size(entries.reduce(0) { $0 + $1.bytes }))
+                            .font(.system(size: 22, weight: .semibold).monospacedDigit())
+                        Text("Dung lượng tệp của các nhóm bên dưới").font(.system(size: 11)).foregroundStyle(.secondary)
                     }
-                    .buttonStyle(SettingsActionButtonStyle(height: 36))
-                    .help("Xem thư mục").accessibilityLabel("Xem thư mục " + entry.title)
-                    .disabled(!entry.exists)
-                    if entry.removable {
-                        Button(role: .destructive) { pending = entry } label: {
-                            Image(systemName: "trash").frame(width: 18)
-                        }
-                        .buttonStyle(SettingsActionButtonStyle(height: 36))
-                        .help(entry.model ? "Gỡ mô hình" : "Dọn dữ liệu")
-                        .accessibilityLabel((entry.model ? "Gỡ " : "Dọn ") + entry.title)
-                        .disabled(busy || scanning || !entry.exists || entry.scanError != nil)
-                    } else {
-                        Image(systemName: "lock.fill").foregroundStyle(.secondary).frame(width: 42, height: 36)
-                            .help("Dữ liệu được bảo vệ")
-                    }
-                    }.frame(width: 108, alignment: .trailing)
+                    Spacer()
+                    if scanning { ProgressView().controlSize(.small) }
+                    Button { refresh() } label: { Label("Làm mới", systemImage: "arrow.clockwise") }
+                        .buttonStyle(SettingsActionButtonStyle(height: TransToolsControlSize.compact.height))
+                        .disabled(scanning || cleaning)
                 }
-                .padding(18).transToolsPanel()
+                .padding(SettingsMetrics.rowInset)
             }
-            Text("Từ vựng: \(size(Int64(UserDefaults.standard.data(forKey: "TransTools_SavedVocabulary_v1")?.count ?? 0))) dữ liệu từ vựng. Được giữ riêng, không thuộc thao tác dọn.")
-                .font(.caption).foregroundStyle(.secondary)
-            if !message.isEmpty { Text(message).font(.callout).foregroundStyle(.secondary) }
+            if busy {
+                Label("Dừng phiên đang chạy, phần đọc hoặc tải mô hình trước khi dọn.", systemImage: "info.circle")
+                    .font(.system(size: 12)).foregroundStyle(.secondary)
+            }
+            SettingsGroup("Dữ liệu theo nhóm",
+                          footer: "Từ vựng: \(size(Int64(UserDefaults.standard.data(forKey: "TransTools_SavedVocabulary_v1")?.count ?? 0))) dữ liệu từ vựng. Được giữ riêng, không thuộc thao tác dọn.") {
+                ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
+                    if index > 0 { SettingsDivider() }
+                    storageRow(entry)
+                }
+            }
+            if !message.isEmpty { Text(message).font(.system(size: 12)).foregroundStyle(.secondary) }
         }
         .task { refresh() }
         .confirmationDialog("Dọn \(pending?.title ?? "dữ liệu")?", isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }), titleVisibility: .visible) {
@@ -141,6 +122,45 @@ struct StorageSettingsView: View {
             }
             Button("Hủy", role: .cancel) { pending = nil }
         } message: { Text("\(pending?.detail ?? "") Có thể khôi phục từ Thùng rác. Với học liệu đã tải, hãy mở lại app sau khi khôi phục.") }
+    }
+    private func storageRow(_ entry: StorageEntry) -> some View {
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(entry.title).font(.system(size: 13))
+                Text(entry.detail).font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Text(entry.scanError ?? (entry.exists ? "\(size(entry.bytes)) · \(entry.files) tệp" : "Chưa có dữ liệu"))
+                    .font(.system(size: 11, weight: .medium).monospacedDigit())
+                    .foregroundStyle(entry.scanError == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(Color.orange))
+                    .padding(.top, 1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            HStack(spacing: 6) {
+                Button { NSWorkspace.shared.activateFileViewerSelecting([entry.url]) } label: {
+                    Image(systemName: "folder").frame(width: 16)
+                }
+                .buttonStyle(SettingsActionButtonStyle(height: TransToolsControlSize.compact.height))
+                .help("Xem thư mục").accessibilityLabel("Xem thư mục " + entry.title)
+                .disabled(!entry.exists)
+                if entry.removable {
+                    Button(role: .destructive) { pending = entry } label: {
+                        Image(systemName: "trash").frame(width: 16)
+                    }
+                    .buttonStyle(SettingsActionButtonStyle(height: TransToolsControlSize.compact.height))
+                    .help(entry.model ? "Gỡ mô hình" : "Dọn dữ liệu")
+                    .accessibilityLabel((entry.model ? "Gỡ " : "Dọn ") + entry.title)
+                    .disabled(busy || scanning || !entry.exists || entry.scanError != nil)
+                } else {
+                    Image(systemName: "lock.fill")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.tertiary)
+                        .frame(width: 38, height: TransToolsControlSize.compact.height)
+                        .help("Dữ liệu được bảo vệ")
+                }
+            }
+            .frame(width: 84, alignment: .trailing)
+        }
+        .padding(.horizontal, SettingsMetrics.rowInset)
+        .padding(.vertical, SettingsMetrics.rowVertical)
     }
     private func refresh() {
         guard !scanning else { return }

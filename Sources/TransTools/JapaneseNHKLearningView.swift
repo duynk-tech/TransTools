@@ -1,3 +1,4 @@
+import SharedCore
 import SwiftUI
 import AppKit
 
@@ -46,7 +47,7 @@ struct JapaneseNHKLearningView: View {
                 .controlSize(.large)
                 Spacer()
                 Text("Kana · nghe, nhận biết và luyện viết")
-                    .font(.callout).foregroundStyle(.secondary)
+                    .font(.callout).foregroundStyle(.glassSecondary)
                 }
 
                 HStack(spacing: 16) {
@@ -102,7 +103,7 @@ struct JapaneseNHKLearningView: View {
                                     HStack {
                                         Text(row.name)
                                             .font(.system(size: 11, weight: .bold))
-                                            .foregroundStyle(.secondary)
+                                            .foregroundStyle(.glassSecondary)
                                         Spacer()
                                         Button {
                                             playRow(row.items)
@@ -132,7 +133,7 @@ struct JapaneseNHKLearningView: View {
                                                         .foregroundStyle(isCurrentAudio ? TransToolsTheme.accent : .primary)
                                                     Text(item.romaji)
                                                         .font(.system(size: 12))
-                                                        .foregroundStyle(.secondary)
+                                                        .foregroundStyle(.glassSecondary)
                                                 }
                                                 .frame(maxWidth: .infinity)
                                                 .frame(height: 62)
@@ -170,11 +171,11 @@ struct JapaneseNHKLearningView: View {
                                         .font(.title3.bold())
                                     Text("Romaji")
                                         .font(.caption)
-                                        .foregroundStyle(.secondary)
+                                        .foregroundStyle(.glassSecondary)
                                 }
                                 Text("Hàng \(selectedItem.rowGroup)")
                                     .font(.caption2)
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(.glassSecondary)
                             }
 
                             Spacer()
@@ -200,12 +201,12 @@ struct JapaneseNHKLearningView: View {
                                 HStack(spacing: 4) {
                                     Text("Từ minh họa:")
                                         .font(.caption.bold())
-                                        .foregroundStyle(.secondary)
+                                        .foregroundStyle(.glassSecondary)
                                     Text(selectedItem.exampleWord)
                                         .font(.subheadline.bold())
                                     Text("(\(selectedItem.exampleReading))")
                                         .font(.caption)
-                                        .foregroundStyle(.secondary)
+                                        .foregroundStyle(.glassSecondary)
                                 }
                                 Text("→ \(selectedItem.exampleMeaning)")
                                     .font(.caption)
@@ -337,7 +338,7 @@ struct JapaneseNHKLearningView: View {
 
                                 Text(selectedItem.mnemonicTip)
                                     .font(.system(size: 12))
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(.glassSecondary)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
                             .controlSize(.large)
@@ -404,7 +405,7 @@ struct JapaneseNHKLearningView: View {
                     ProgressView()
                     Text("Đang tải sơ đồ nét...")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.glassSecondary)
                 }
                 .frame(width: 260, height: 260)
             }
@@ -418,7 +419,7 @@ struct JapaneseNHKLearningView: View {
                 }
                 Text("Mẹo nhớ: \(selectedItem.mnemonicTip)")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.glassSecondary)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(8)

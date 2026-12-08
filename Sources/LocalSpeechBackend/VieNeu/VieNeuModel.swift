@@ -44,6 +44,11 @@ final class VieNeuModel {
         codec = try ORTSession(env: env, modelPath: codecPath.appendingPathComponent("moss_audio_tokenizer_decode_step.onnx").path, sessionOptions: options)
         preNames = Set(try prefill.outputNames()); acNames = Set(try acoustic.outputNames()); codecNames = Set(try codec.outputNames())
     }
+    /// Files already hashed in this process, keyed by checksum, size, modification date and inode.
+    /// A model reload after the idle timeout then skips re-hashing ~650 MB; any change to a file's
+    /// size, date or identity hashes it again. Every launch still verifies once.
+    private static let verifiedLock = NSLock()
+    nonisolated(unsafe) private static var verified = Set<String>()
     /// Integrity is checked once when sessions are loaded, never during SwiftUI
     /// rendering or between streamed packets.
     private static func verifyArtifacts(directory: URL, resources: URL) throws {
@@ -55,11 +60,16 @@ final class VieNeuModel {
             let url = directory.appendingPathComponent(file.path)
             let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
             guard (attrs[.type] as? FileAttributeType) == .typeRegular, (attrs[.size] as? NSNumber)?.int64Value == file.size else { throw vieNeuError("Dữ liệu VieNeu thiếu hoặc đã thay đổi. Hãy tải lại.") }
+            let modified = (attrs[.modificationDate] as? Date)?.timeIntervalSince1970 ?? -1
+            let inode = (attrs[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0
+            let stamp = "\(url.path)|\(file.size)|\(modified)|\(inode)|\(file.sha256)"
+            if verifiedLock.withLock({ verified.contains(stamp) }) { continue }
             let handle = try FileHandle(forReadingFrom: url)
             defer { try? handle.close() }
             var hash = SHA256()
             while let part = try handle.read(upToCount: 1048576), !part.isEmpty { try Task.checkCancellation(); hash.update(data: part) }
             guard hash.finalize().map({ String(format: "%02x", $0) }).joined() == file.sha256 else { throw vieNeuError("Checksum VieNeu không khớp. Hãy tải lại mô hình.") }
+            _ = verifiedLock.withLock { verified.insert(stamp) }
         }
     }
     private func syllables(_ phonemes: String) -> Int {
@@ -90,16 +100,12 @@ final class VieNeuModel {
         let data = try value.tensorData() as Data
         return data.withUnsafeBytes { raw in (0..<(data.count/4)).map { raw.loadUnaligned(fromByteOffset: $0*4, as: Float.self) } }
     }
-    private func dot(_ matrix: [Float], offset: Int = 0, rows: Int, columns: Int, vector: [Float]) -> [Float] {
-        var out = [Float](repeating: 0, count: rows)
-        matrix.withUnsafeBufferPointer { m in vector.withUnsafeBufferPointer { v in out.withUnsafeMutableBufferPointer { y in
-            cblas_sgemv(CblasRowMajor, CblasNoTrans, Int32(rows), Int32(columns), 1, m.baseAddress! + offset, Int32(columns), v.baseAddress!, 1, 0, y.baseAddress!, 1)
-        } } }
-        return out
+    private func dot(_ matrix: [Float], offset: Int = 0, rows: Int, columns: Int, vector: [Float]) throws -> [Float] {
+        try VieNeuLinearAlgebra.multiply(matrix, offset: offset, rows: rows, columns: columns, vector: vector)
     }
     private func anchor(_ voice: Voice) throws -> [Float] {
         guard voice.speaker_emb.count == 192 else { throw vieNeuError("Giọng không có speaker embedding hợp lệ.") }
-        var v = dot(projection, rows: hidden, columns: 192, vector: voice.speaker_emb)
+        var v = try dot(projection, rows: hidden, columns: 192, vector: voice.speaker_emb)
         for i in v.indices { v[i] += bias[i] }
         let mean = v.reduce(0,+) / Float(hidden)
         let variance = v.reduce(Float(0)) { $0 + ($1-mean)*($1-mean) } / Float(hidden)
@@ -150,7 +156,7 @@ final class VieNeuModel {
         for ch in 0..<channels {
             try check()
             let vec = ch == 0 ? Array(values.suffix(hidden)) : values
-            let logits = dot(audioEmb, offset: ch*audioVocab*hidden, rows: audioVocab, columns: hidden, vector: vec)
+            let logits = try dot(audioEmb, offset: ch*audioVocab*hidden, rows: audioVocab, columns: hidden, vector: vec)
             let code = sample(logits, previous: history[ch], random: { Double.random(in: 0..<1) })
             codes.append(code); history[ch].append(code)
             if history[ch].count > 64 { history[ch].removeFirst() }
@@ -163,7 +169,7 @@ final class VieNeuModel {
                 values = try floats(output["hidden"])
             }
         }
-        let logits = dot(textEmb, rows: 419, columns: hidden, vector: slot0)
+        let logits = try dot(textEmb, rows: 419, columns: hidden, vector: slot0)
         return (codes, logits.indices.max(by: { logits[$0] < logits[$1] }) == 6)
     }
     private func initialCodecState() throws -> [String: ORTValue] {

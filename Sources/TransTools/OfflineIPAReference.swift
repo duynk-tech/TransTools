@@ -1,3 +1,4 @@
+import SharedCore
 import SwiftUI
 import AVFoundation
 
@@ -44,12 +45,12 @@ struct OfflineIPAReferenceView: View {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Bản ghi người thật · phát offline").font(.subheadline.bold())
                 Text("Âm IPA tham khảo, không phải tên chữ cái hay mẫu riêng cho giọng UK/US. Nghe ở tốc độ gốc; không ghép các file để tạo tên chữ.")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.caption).foregroundStyle(.glassSecondary)
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 54))], spacing: 8) {
                     ForEach(sounds, id: \.self) { sound in
                         Button { audio.play(sound) } label: {
                             Text("/\(sound)/").font(.system(size: 18)).frame(maxWidth: .infinity).padding(.vertical, 9)
-                        }.buttonStyle(TransToolsActionButtonStyle()).tint(audio.active == sound ? TransToolsTheme.accent : .secondary)
+                        }.buttonStyle(TransToolsActionButtonStyle()).tint(audio.active == sound ? TransToolsTheme.accent : .glassSecondary)
                             .accessibilityLabel("Nghe bản ghi IPA \(sound)")
                     }
                 }

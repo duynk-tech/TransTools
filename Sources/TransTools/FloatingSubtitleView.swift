@@ -1,3 +1,4 @@
+import SharedCore
 import SwiftUI
 import AppKit
 import Combine
@@ -68,25 +69,17 @@ private struct SubtitleContentSizeKey: PreferenceKey {
     }
 }
 
+/// Board behind the subtitles: a plain light surface with a hairline edge and a soft shadow, no
+/// grid and no blur. Below 100% the surface simply fades (what is behind stays sharp); the edge
+/// stays at full strength and the text gets a halo (FR-017b, T087).
 private struct FullSubtitleBoardBackground: View {
+    var opacity: Double = 1
+
     var body: some View {
-        RoundedRectangle(cornerRadius: 20, style: .continuous)
-            .fill(Color.white)
-            .overlay {
-                MiniToolPaperGrid(light: true)
-                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-                    .padding(2)
-            }
-            .overlay {
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .strokeBorder(TransToolsTheme.accent.opacity(0.72), lineWidth: 2.4)
-            }
-            .overlay {
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(TransToolsTheme.accent.opacity(0.12), lineWidth: 0.8)
-                    .padding(4)
-                    .allowsHitTesting(false)
-            }
+        let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
+        shape.fill(Color.white).opacity(opacity)
+        .overlay(shape.strokeBorder(Color.black.opacity(0.12), lineWidth: 1))
+        .shadow(color: .black.opacity(0.12), radius: 12, y: 4)
     }
 }
 
@@ -102,11 +95,21 @@ struct FloatingSubtitleView: View {
     @State private var locked = false
     @State private var latestScrollRequest = UUID()
     @State private var followLatest = false
-    @AppStorage("SubtitleHUDContext") private var showContext = true
+    /// Earlier sentences shown above the live one (0–2, FR-015).
+    @AppStorage(SubtitleDisplayPreferences.Key.contextSentences) private var contextSentences = 1
+    private var showContext: Bool { contextSentences > 0 }
     @AppStorage("SubtitleHUDMascot") private var showMascot = false
 
     // Appearance & Layout settings
-    @AppStorage("SubtitleFontSize") private var fontSize = 18.0
+    @AppStorage(SubtitleDisplayPreferences.Key.fontStep) private var fontStep = SubtitleDisplayPreferences.defaultFontStep
+    @AppStorage(SubtitleDisplayPreferences.Key.backgroundOpacity) private var backgroundOpacity = 1.0
+    @AppStorage(SubtitleDisplayPreferences.Key.hideFromScreenSharing) private var hideFromScreenSharing = false
+    private var fontSize: Double {
+        Double(TransToolsTypography.subtitleSize(step: SubtitleDisplayPreferences.clampFontStep(fontStep)))
+    }
+    private var boardOpacity: Double { SubtitleDisplayPreferences.clampOpacity(backgroundOpacity) }
+    /// Secondary lines keep 4.5:1 on the board (DesignSystemTests).
+    private var secondaryInk: Color { ink.opacity(TransToolsSurface.subtitleSecondaryInkOpacity) }
     // The full subtitle board follows the white paper surface used by mini tools.
     // Keep this surface white regardless of the app's current appearance.
     private let light = true
@@ -161,17 +164,17 @@ struct FloatingSubtitleView: View {
             holdUntil = .distantPast
             return
         }
-        guard !reviewing else { holdTask?.cancel(); return }
+        guard !reviewing, !model.subtitlePinned else { holdTask?.cancel(); return }
         let candidate: Caption?
         if model.subtitleMode == .originalOnly {
-            candidate = model.captions.last
+            candidate = model.captions.last(where: { !$0.echoSuspected })
         } else {
             // Advance the reader only to completed translations. When ASR revises
             // the live row its old translation is detached; keep the last finished
             // sentence on screen until the replacement is ready.
             candidate = CaptionPresentationPolicy.nextIndex(in: model.captions,
                 currentID: followLatest ? nil : stableCaption?.id,
-                id: { $0.id }, ready: { model.hasCurrentTranslation(for: $0) })
+                id: { $0.id }, ready: { !$0.echoSuspected && model.hasCurrentTranslation(for: $0) })
                 .map { index in
                     let row = model.captions[index]
                     return row.id == stableCaption?.id && !model.hasCurrentTranslation(for: row) ? (stableCaption ?? row) : row
@@ -235,7 +238,8 @@ struct FloatingSubtitleView: View {
 
     // Caption currently in-flight (being spoken or being translated)
     private var liveIncomingCaption: Caption? {
-        guard let latest = model.captions.last else { return nil }
+        // Speaker echo on the microphone stream is never shown live (FR-009b).
+        guard let latest = model.captions.last(where: { !$0.echoSuspected }) else { return nil }
         guard let stable = stableCaption else { return nil }
         // ASR often revises the same live row ID. Surface its changing source as
         // the secondary line without replacing the reader's completed sentence.
@@ -278,6 +282,7 @@ struct FloatingSubtitleView: View {
                         MeetingAssistBoard(model: model, embedded: true, isShown: model.isOverlayVisible, onClose: { closeAssistant() })
                     } else {
                         subtitleContent
+                            .modifier(SubtitleHaloModifier(active: SubtitleTextHalo.isNeeded(backgroundOpacity: boardOpacity)))
                     }
                     Divider().overlay(TransToolsTheme.accent.opacity(0.25))
                     if quickInputVisible { SubtitleQuickComposer(model: model, store: model.subtitleQuick) }
@@ -292,8 +297,9 @@ struct FloatingSubtitleView: View {
             }
             .environment(\.colorScheme, light ? .light : .dark)
             .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-            .background { FullSubtitleBoardBackground() }
+            .background { FullSubtitleBoardBackground(opacity: boardOpacity) }
             .onAppear { model.setMascotInSubtitleHUD(mascotVisible && model.isOverlayVisible) }
+            .onChange(of: hideFromScreenSharing) { _, hidden in model.setSubtitleHiddenFromScreenSharing(hidden) }
             .onChange(of: mascotVisible) { _, value in
                 model.setMascotInSubtitleHUD(value && model.isOverlayVisible)
             }
@@ -307,10 +313,48 @@ struct FloatingSubtitleView: View {
         .onDisappear { model.setMascotInSubtitleHUD(false) }
     }
 
+    /// FR-016: one compact row per stream — listening dot, provider, on-device or online,
+    /// and a warning when the stream has a problem or translations run late.
+    private var subtitleStatusRow: some View {
+        HStack(spacing: TransToolsSpacing.s) {
+            ForEach(model.showsStreamLabels ? [MeetingStreamRole.partner, .me] : [model.primaryRole], id: \.self) { role in
+                if let status = model.streamStatus(role) {
+                    let slow = model.latencyWarnings[role]?.isShown == true
+                    HStack(spacing: TransToolsSpacing.xs) {
+                        Circle().fill(status.state.statusColor.color).frame(width: 6, height: 6)
+                        if model.showsStreamLabels { Text(role.label).fontWeight(.semibold) }
+                        Text(status.translatesOnDevice ? "Trên máy" : "Trực tuyến")
+                        if status.state.issue != nil || slow {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(TransToolsStatusColor.warning.color)
+                        }
+                        if slow, let delay = status.recentDelay {
+                            Text(String(format: "Trễ %.1f s", delay))
+                                .foregroundStyle(TransToolsStatusColor.warning.color)
+                        }
+                    }
+                    .font(TransToolsTypography.caption.font)
+                    .foregroundStyle(secondaryInk)
+                    .help(statusHelp(status, slow: slow))
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(statusHelp(status, slow: slow))
+                }
+            }
+        }
+    }
+
+    private func statusHelp(_ status: MeetingModel.StreamStatus, slow: Bool) -> String {
+        var parts = ["\(status.role.label): \(status.state.title)", status.providerName,
+                     status.translatesOnDevice ? "dịch trên máy" : "dịch trực tuyến"]
+        if let issue = status.state.issue { parts.append(issue.message) }
+        if slow, let delay = status.recentDelay { parts.append(String(format: "bản dịch đang trễ khoảng %.1f giây", delay)) }
+        return parts.joined(separator: " · ")
+    }
+
     private var subtitleContent: some View {
         VStack(alignment: .leading, spacing: 8) {
             // Top Toolbar: Live / Review indicator, Pacing badge & Controls
-            HStack(spacing: 8) {
+            TransToolsFlowLayout(spacing: 8) {
                 Label(
                     reviewing ? "Xem lại" : (model.running ? "Theo dõi cuộc họp" : (model.captions.isEmpty ? "Chưa bắt đầu" : "Đã dừng")),
                     systemImage: reviewing ? "clock.arrow.circlepath" : (model.running ? "waveform" : "stop.circle")
@@ -320,6 +364,21 @@ struct FloatingSubtitleView: View {
                 .padding(.horizontal, 7)
                 .padding(.vertical, 3)
                 .background(TransToolsTheme.accent.opacity(light ? 0.10 : 0.25), in: Capsule())
+
+                if model.running { subtitleStatusRow }
+
+                if model.subtitlePinned && !reviewing {
+                    Button {
+                        model.subtitlePinned = false
+                        followLatest = true
+                        updatePacedCaptions()
+                    } label: {
+                        Label("Về trực tiếp", systemImage: "arrow.down.to.line")
+                            .font(TransToolsTypography.caption.font.weight(.semibold))
+                    }
+                    .buttonStyle(TransToolsActionButtonStyle(prominent: true, height: TransToolsControlSize.compact.height))
+                    .help("Bỏ ghim và trở lại câu mới nhất (⌘⇧L)")
+                }
 
                 if !reviewing && model.running {
                     Text(followLatest ? "Câu mới nhất" : pacingBadgeTitle)
@@ -331,7 +390,6 @@ struct FloatingSubtitleView: View {
                         .clipShape(Capsule())
                 }
 
-                Spacer()
 
                 Button {
                     Task {
@@ -359,6 +417,17 @@ struct FloatingSubtitleView: View {
                         Image(systemName: "clock.arrow.circlepath")
                     }
                     .help(reviewing ? "Trở lại phụ đề trực tiếp" : "Xem lại 30 câu gần nhất; cuộc họp vẫn tiếp tục thu")
+                    .accessibilityLabel(reviewing ? "Trở lại phụ đề trực tiếp" : "Xem lại các câu gần nhất")
+
+                    Button {
+                        model.subtitlePinned.toggle()
+                        if !model.subtitlePinned { updatePacedCaptions() }
+                    } label: {
+                        Image(systemName: model.subtitlePinned ? "pin.fill" : "pin").frame(width: 28, height: 28)
+                    }
+                    .help(model.subtitlePinned ? "Bỏ ghim phụ đề (⌘⇧L)" : "Ghim câu đang xem; vẫn tiếp tục thu và dịch (⌘⇧L)")
+                    .accessibilityLabel("Ghim phụ đề")
+                    .accessibilityValue(model.subtitlePinned ? "đang ghim" : "không ghim")
 
                     Button {
                         if !assistantVisible { model.closeSeparateMeetingAssistant() }
@@ -370,12 +439,14 @@ struct FloatingSubtitleView: View {
                             .background(assistantVisible ? TransToolsTheme.accent.opacity(0.22) : Color.clear, in: RoundedRectangle(cornerRadius: 7))
                     }
                     .help(assistantVisible ? "Thu gọn trợ lý cuộc họp" : "Mở trợ lý ngay trong phụ đề")
+                    .accessibilityLabel(assistantVisible ? "Thu gọn trợ lý cuộc họp" : "Mở trợ lý cuộc họp")
 
                     Button {
                         quickInputVisible.toggle()
                         if quickInputVisible { model.ensureSubtitleComposerSpace() }
                     } label: { Image(systemName: "keyboard").frame(width: 28, height: 28) }
                     .help(quickInputVisible ? "Ẩn ô nhập nhanh" : "Mở ô nhập nhanh")
+                    .accessibilityLabel(quickInputVisible ? "Ẩn ô nhập nhanh" : "Mở ô nhập nhanh")
 
                     // Settings & Pacing menu
                     Menu {
@@ -418,7 +489,11 @@ struct FloatingSubtitleView: View {
                         Section("Bố cục & Hiển thị") {
                             Toggle("Mascot trong phụ đề", isOn: $showMascot)
                             Toggle("Hiện câu tiếp theo", isOn: $rollingMode)
-                            Toggle("Hiện câu trước để giữ ngữ cảnh", isOn: $showContext)
+                            Picker("Câu ngữ cảnh phía trên", selection: $contextSentences) {
+                                Text("Không").tag(0)
+                                Text("1 câu").tag(1)
+                                Text("2 câu").tag(2)
+                            }
                             Toggle("Hiện tiếng gốc", isOn: $showOriginal)
                             Label("Nền trắng như mini tool", systemImage: "sun.max.fill")
                             Button(side ? "Chuyển thành dải ngang" : "Chuyển thành khung bên cạnh") {
@@ -434,9 +509,22 @@ struct FloatingSubtitleView: View {
                         }
 
                         Section("Cỡ chữ phụ đề") {
-                            ForEach([15.0, 18.0, 21.0, 24.0], id: \.self) { size in
-                                Button("Cỡ chữ \(Int(size)) pt") { fontSize = size }
+                            Picker("Cỡ chữ", selection: $fontStep) {
+                                ForEach(Array(SubtitleDisplayPreferences.fontStepRange), id: \.self) { step in
+                                    Text("\(Int(TransToolsTypography.subtitleSize(step: step))) pt").tag(step)
+                                }
                             }
+                        }
+                        Section("Nền phụ đề") {
+                            Picker("Độ đậm nền", selection: $backgroundOpacity) {
+                                ForEach([1.0, 0.8, 0.6, 0.4], id: \.self) { value in
+                                    Text("\(Int(value * 100))%").tag(value)
+                                }
+                            }
+                        }
+                        Section("Riêng tư & dịch") {
+                            Toggle("Ẩn phụ đề khỏi chia sẻ màn hình", isOn: $hideFromScreenSharing)
+                            Toggle("Dịch sớm câu đang nói", isOn: $model.earlyTranslation)
                         }
                     } label: {
                         Image(systemName: "slider.horizontal.3")
@@ -449,11 +537,14 @@ struct FloatingSubtitleView: View {
                     .environment(\.colorScheme, light ? .light : .dark)
                     .fixedSize()
                     .help("Cài đặt nhịp độ, cỡ chữ và vị trí")
+                    .accessibilityLabel("Cài đặt phụ đề")
 
-                    Button { model.showMainWindowFromSubtitles() } label: { Image(systemName: "macwindow") }
-                        .help("Mở cửa sổ chính")
+                    Button { model.showMainWindowFromSubtitles() } label: { Image(systemName: "rectangle.on.rectangle") }
+                        .help("Mở bảng Cuộc họp (⌥M)")
+                        .accessibilityLabel("Mở bảng Cuộc họp")
                     Button { model.hideOverlay() } label: { Image(systemName: "xmark") }
-                        .help("Ẩn phụ đề nổi")
+                        .help("Ẩn phụ đề nổi (⌘⇧T)")
+                        .accessibilityLabel("Ẩn phụ đề nổi")
                 }
                 .font(.system(size: 12))
                 .buttonStyle(.plain)
@@ -494,19 +585,30 @@ struct FloatingSubtitleView: View {
                     VStack(alignment: .leading, spacing: 10) {
                         if let stable = stableCaption {
                             if showContext, let index = model.captions.firstIndex(where: { $0.id == stable.id }), index > 0 {
-                                let previous = model.captions[index - 1]
-                                Text(model.subtitleMode == .originalOnly || previous.vietnamese.isEmpty ? previous.original : previous.vietnamese)
-                                    .font(.system(size: max(11, fontSize - 4)))
-                                    .foregroundStyle(ink.opacity(0.55))
-                                    .lineSpacing(3)
-                                Divider().overlay(TransToolsTheme.accent.opacity(0.15))
+                                let previousRows = Array(model.captions[..<index].reversed().lazy
+                                    .filter { !$0.echoSuspected }.prefix(SubtitleDisplayPreferences.clampContext(contextSentences)).reversed())
+                                ForEach(previousRows) { previous in
+                                    HStack(alignment: .firstTextBaseline, spacing: TransToolsSpacing.s) {
+                                        if model.showsStreamLabels, let role = previous.streamRole {
+                                            MeetingStreamLabel(role: role, compact: true)
+                                        }
+                                        Text(model.subtitleMode == .originalOnly || previous.vietnamese.isEmpty ? previous.original : previous.vietnamese)
+                                            .font(.system(size: max(11, fontSize - 4)))
+                                            .foregroundStyle(secondaryInk)
+                                            .lineSpacing(3)
+                                    }
+                                }
+                                if !previousRows.isEmpty { Divider().overlay(TransToolsTheme.accent.opacity(0.15)) }
                             }
                             // Primary Stable Sentence (Strictly paired original & translation)
                             VStack(alignment: .leading, spacing: 4) {
+                                if model.showsStreamLabels, let role = stable.streamRole {
+                                    MeetingStreamLabel(role: role, compact: true)
+                                }
                                 if showOriginal && model.subtitleMode != .translationOnly && model.subtitleMode != .originalOnly && !stable.original.isEmpty {
                                     Text(stable.original)
                                         .font(.system(size: max(12, fontSize - 3.5)))
-                                        .foregroundStyle(ink.opacity(0.65))
+                                        .foregroundStyle(secondaryInk)
                                         .lineSpacing(2)
                                 }
 
@@ -548,6 +650,9 @@ struct FloatingSubtitleView: View {
                                         Text("Tiếp theo:")
                                             .font(.system(size: 9.5, weight: .bold))
                                             .foregroundStyle(TransToolsTheme.accent)
+                                        if model.showsStreamLabels, let role = live.streamRole {
+                                            MeetingStreamLabel(role: role, compact: true)
+                                        }
                                         Spacer()
                                     }
 
@@ -573,7 +678,7 @@ struct FloatingSubtitleView: View {
                                     } else {
                                         Text("Đang dịch…")
                                             .font(.system(size: 10, weight: .regular))
-                                            .foregroundStyle(ink.opacity(0.45))
+                                            .foregroundStyle(secondaryInk)
                                     }
                                 }
                                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -696,3 +801,22 @@ struct FloatingSubtitleView: View {
 
 // Backward-compatibility alias
 typealias OverlayView = FloatingSubtitleView
+
+/// Draws an outline in the board colour around subtitle text when the board is translucent,
+/// so text keeps 4.5:1 over any desktop (FR-018, `SubtitleTextHalo`).
+private struct SubtitleHaloModifier: ViewModifier {
+    let active: Bool
+
+    func body(content: Content) -> some View {
+        if active {
+            content
+                .shadow(color: .white, radius: 0, x: 1, y: 0)
+                .shadow(color: .white, radius: 0, x: -1, y: 0)
+                .shadow(color: .white, radius: 0, x: 0, y: 1)
+                .shadow(color: .white, radius: 0, x: 0, y: -1)
+                .shadow(color: .white, radius: 1.5)
+        } else {
+            content
+        }
+    }
+}

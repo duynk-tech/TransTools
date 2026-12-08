@@ -35,6 +35,10 @@ public final class TTSAudioPlayer: NSObject, ObservableObject {
     private var connectedFormat: AVAudioFormat?
     private var queue: [QueuedAudioItem] = []
     private var current: QueuedAudioItem?
+    private var idleStop: Task<Void, Never>?
+    /// Restarting the audio engine costs ~130 ms per read, so it keeps running this long after
+    /// speech ends or is stopped, then releases the output device.
+    nonisolated static let engineIdleSeconds: Double = 20
     private override init() { super.init(); engine.attach(node); engine.attach(timePitch) }
 
     /// Bound generated WAV buffers to the current chunk plus two waiting chunks.
@@ -52,6 +56,7 @@ public final class TTSAudioPlayer: NSObject, ObservableObject {
         let buffer = try pcmBuffer(result.audioData)
         let item = QueuedAudioItem(id: utteranceID, audioResult: result, onComplete: onComplete)
         if (overridePolicy ?? policy) == .interruptCurrent { stop() }
+        idleStop?.cancel(); idleStop = nil
         if current == nil {
             if connectedFormat?.sampleRate != buffer.format.sampleRate || connectedFormat?.channelCount != buffer.format.channelCount {
                 node.stop(); engine.stop(); engine.disconnectNodeOutput(node)
@@ -103,15 +108,26 @@ public final class TTSAudioPlayer: NSObject, ObservableObject {
             self.current = QueuedAudioItem(id: current.id, audioResult: current.audioResult, onComplete: completion, packetID: current.packetID)
         } else { completion?() }
     }
+    /// Silences speech at once. The engine itself stops after `engineIdleSeconds` without speech.
     public func stop() {
-        node.stop(); engine.stop(); current = nil; queue.removeAll()
+        node.stop(); current = nil; queue.removeAll()
         isPlaying = false; currentUtteranceID = nil
+        scheduleIdleEngineStop()
+    }
+    private func scheduleIdleEngineStop() {
+        idleStop?.cancel()
+        idleStop = Task { @MainActor [weak self] in
+            do { try await Task.sleep(nanoseconds: UInt64(Self.engineIdleSeconds * 1_000_000_000)) } catch { return }
+            guard let self, self.current == nil, self.queue.isEmpty else { return }
+            self.node.stop(); self.engine.stop(); self.idleStop = nil
+        }
     }
     private func finishPacket(_ packetID: UUID) {
         guard current?.packetID == packetID else { return }
         let completion = current?.onComplete
         if queue.isEmpty {
             current = nil; isPlaying = false; currentUtteranceID = nil
+            scheduleIdleEngineStop()
         } else {
             current = queue.removeFirst()
             currentUtteranceID = current?.id

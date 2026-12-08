@@ -12,6 +12,11 @@ public actor EdgeTTSService {
     private var memoryPressure: DispatchSourceMemoryPressure?
     private let cacheDirectory: URL
     private var initialDiskTrimDone = false
+    /// After a failed connection, reads go straight to the fallback voice for a while
+    /// instead of waiting on another handshake for every sentence.
+    private var unavailableUntil: Date?
+    private static let retryAfterFailure: TimeInterval = 120
+    public var isTemporarilyUnavailable: Bool { (unavailableUntil ?? .distantPast) > Date() }
 
     // Trusted Microsoft Edge Client Token
     private let clientToken = "6A5AA1D4EAFF4E9FB37E23D68491D6F4"
@@ -88,7 +93,17 @@ public actor EdgeTTSService {
         }
 
         // 3. Connect via WebSocket
-        let audioData = try await fetchFromWebSocket(text: trimmed, voice: voice, ratePercent: ratePercent)
+        if isTemporarilyUnavailable {
+            throw NSError(domain: "EdgeTTS", code: -6, userInfo: [NSLocalizedDescriptionKey: "Giọng trực tuyến tạm thời không kết nối được."])
+        }
+        let audioData: Data
+        do {
+            audioData = try await fetchFromWebSocket(text: trimmed, voice: voice, ratePercent: ratePercent)
+            unavailableUntil = nil
+        } catch {
+            if !(error is CancellationError), !Task.isCancelled { unavailableUntil = Date().addingTimeInterval(Self.retryAfterFailure) }
+            throw error
+        }
 
         // Save to cache
         try Task.checkCancellation()

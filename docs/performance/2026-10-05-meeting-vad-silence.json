@@ -1,0 +1,35 @@
+{
+  "label": "meeting-vad-silence",
+  "pid": 15222,
+  "platform": "macOS-27.0.1-arm64-arm-64bit",
+  "binarySHA256": "eab0612be56a87273efc56b0cafc8d61dcc86fad6da928dc057b5e60508deca6",
+  "complete": true,
+  "error": null,
+  "durationSeconds": 20.0,
+  "cpuAverage": 0.95,
+  "cpuPeak5Seconds": 1.0,
+  "ramMinMB": 166.44,
+  "ramMaxMB": 170.14,
+  "samples": [
+    {
+      "elapsedSeconds": 5.0,
+      "cpuPercentOneCore": 1.0,
+      "residentMB": 170.14
+    },
+    {
+      "elapsedSeconds": 10.01,
+      "cpuPercentOneCore": 0.8,
+      "residentMB": 169.34
+    },
+    {
+      "elapsedSeconds": 15.02,
+      "cpuPercentOneCore": 1.0,
+      "residentMB": 166.56
+    },
+    {
+      "elapsedSeconds": 20.0,
+      "cpuPercentOneCore": 1.0,
+      "residentMB": 166.44
+    }
+  ]
+}

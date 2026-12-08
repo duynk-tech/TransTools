@@ -1,3 +1,4 @@
+import SharedCore
 import SwiftUI
 import AppKit
 
@@ -43,7 +44,7 @@ struct ReadingLibraryItem: Identifiable {
                     TextField("Tìm tên truyện…", text: $query).textFieldStyle(.plain)
                         .onSubmit { searchOnline() }
                 }
-                .padding(.horizontal, 12).frame(height: 40)
+                .padding(.horizontal, 12).frame(height: TransToolsControlSize.regular.height)
                 .background(.white, in: RoundedRectangle(cornerRadius: 10))
                 .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(TransToolsTheme.accent.opacity(0.35)))
                 Menu {
@@ -52,14 +53,14 @@ struct ReadingLibraryItem: Identifiable {
                     Button("Tiếng Anh") { filter = "en" }
                 } label: {
                     HStack { Text(filter == "vi" ? "Tiếng Việt" : filter == "en" ? "Tiếng Anh" : "Tất cả ngôn ngữ"); Spacer(); Image(systemName: "chevron.down") }
-                }.buttonStyle(TransToolsActionButtonStyle(height: 40)).frame(width: 170)
+                }.buttonStyle(TransToolsActionButtonStyle()).frame(width: 170)
             }
             HStack {
                 Button("Tìm trực tuyến") { searchOnline() }
                     .buttonStyle(TransToolsActionButtonStyle(height: 40)).disabled(searching || query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 if searching { ProgressView().controlSize(.small) }
                 if onlineItems != nil {
-                    Text("Kết quả từ Wikisource").font(.caption).foregroundStyle(.secondary)
+                    Text("Kết quả từ Wikisource").font(.caption).foregroundStyle(.glassSecondary)
                     Spacer()
                     Button("Truyện gợi ý") { searchTask?.cancel(); searching = false; onlineItems = nil; query = ""; error = "" }
                         .buttonStyle(TransToolsActionButtonStyle(height: 40))
@@ -68,27 +69,29 @@ struct ReadingLibraryItem: Identifiable {
             ScrollView {
                 VStack(spacing: 12) {
                     ForEach(items) { item in
-                        HStack {
-                            VStack(alignment: .leading, spacing: 6) { Text(item.title).font(.headline); Text("\(item.language.displayName) · \(item.source)").font(.caption).foregroundStyle(.secondary) }
-                            Spacer()
+                        TransToolsSettingsRow {
+                            VStack(alignment: .leading, spacing: 6) { Text(item.title).font(.headline); Text("\(item.language.displayName) · \(item.source)").font(.caption).foregroundStyle(.glassSecondary) }
+                        } actions: {
+                          HStack(spacing: 12) {
                             Link("Xem nguồn", destination: item.page)
                             Button("Chọn truyện") { load(item) }.buttonStyle(SettingsActionButtonStyle()).disabled(loading)
+                          }
                         }.padding(16).background(.white, in: RoundedRectangle(cornerRadius: 12)).overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(TransToolsTheme.accent.opacity(0.3)))
                     }
-                    if items.isEmpty { Text("Không tìm thấy nội dung phù hợp.").foregroundStyle(.secondary).padding(20) }
+                    if items.isEmpty { Text("Không tìm thấy nội dung phù hợp.").foregroundStyle(.glassSecondary).padding(20) }
                 }
             }
             if loading { ProgressView("Đang tải nội dung…") }
             if !error.isEmpty { Text(error).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
             if let selected, !parts.isEmpty {
                 Divider()
-                HStack { Text(selected.title).font(.headline); Spacer(); Picker("Phần đọc", selection: $part) { ForEach(parts.indices, id: \.self) { Text("Phần \($0 + 1) / \(parts.count)").tag($0) } }.frame(width: 240) }
+                HStack { Text(selected.title).font(.headline); Spacer(); TransToolsPickerMenu(title: "Phần đọc", selection: $part, current: "Phần \(part + 1) / \(parts.count)") { ForEach(parts.indices, id: \.self) { Text("Phần \($0 + 1) / \(parts.count)").tag($0) } } }
                 ScrollView { Text(parts[part]).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(12) }.frame(height: 150).background(.white, in: RoundedRectangle(cornerRadius: 10))
-                HStack { Text("Nội dung được thay vào ô đọc khi bạn bấm Dùng phần này.").font(.caption).foregroundStyle(.secondary); Spacer(); Button("Dùng phần này") { select(selected, parts[part]); dismiss() }.buttonStyle(TransToolsActionButtonStyle(prominent: true)) }
+                HStack { Text("Nội dung được thay vào ô đọc khi bạn bấm Dùng phần này.").font(.caption).foregroundStyle(.glassSecondary); Spacer(); Button("Dùng phần này") { select(selected, parts[part]); dismiss() }.buttonStyle(TransToolsActionButtonStyle(prominent: true)) }
             }
-            Text("Tải truyện cần Internet. Tên và link nguồn luôn được giữ để bạn xem bản gốc.").font(.caption).foregroundStyle(.secondary)
-        }.padding(24).frame(width: 760, height: 650).background(Color(nsColor: .windowBackgroundColor))
-        .onDisappear { download?.cancel(); searchTask?.cancel() }
+            Text("Tải truyện cần Internet. Tên và link nguồn luôn được giữ để bạn xem bản gốc.").font(.caption).foregroundStyle(.glassSecondary)
+        }.padding(TransToolsLayout.page).transToolsSheetSize(width: 760, height: 650).background(Color(nsColor: .windowBackgroundColor))
+        .onDisappear { download?.cancel(); searchTask?.cancel(); loading = false; searching = false }
     }
     private func searchOnline() {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -123,9 +126,10 @@ struct ReadingLibraryItem: Identifiable {
         }
     }
     private func load(_ item: ReadingLibraryItem) {
-        download?.cancel(); loading = true; error = ""; parts = []; selected = nil; part = 0
+        // Keep the usable reading copy until its replacement has loaded successfully.
+        download?.cancel(); loading = true; error = ""
         download = Task {
-            defer { loading = false }
+            defer { if !Task.isCancelled { loading = false } }
             do {
                 var request = URLRequest(url: item.textURL); request.timeoutInterval = 25
                 let (data, response) = try await URLSession.shared.data(for: request)
@@ -155,7 +159,7 @@ struct ReadingLibraryItem: Identifiable {
                     if limit != remaining.endIndex, let pause = remaining[..<limit].lastIndex(where: { $0 == "\n" }), remaining.distance(from: remaining.startIndex, to: pause) > 2000 { boundary = remaining.index(after: pause) }
                     chunks.append(String(remaining[..<boundary])); remaining = remaining[boundary...]
                 }
-                try Task.checkCancellation(); selected = item; parts = chunks
+                try Task.checkCancellation(); selected = item; parts = chunks; part = 0
             } catch is CancellationError {} catch { if !Task.isCancelled { self.error = "Chưa tải được truyện. Bạn có thể mở link nguồn hoặc thử lại. " + error.localizedDescription } }
         }
     }

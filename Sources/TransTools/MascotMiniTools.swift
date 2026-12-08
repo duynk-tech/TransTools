@@ -1,3 +1,4 @@
+import SharedCore
 import SwiftUI
 import AppKit
 
@@ -59,208 +60,38 @@ struct MascotMiniToolSizeTransition {
     @Published var notebookSelection: UUID?
     @Published var arrowEdge: MascotMiniToolArrowEdge = .left
     @Published var arrowOffset: CGFloat = 175
+    /// Expanded shows the full view of the former dashboard tab (ToolPanelState.size).
+    @Published var expanded = false
 }
 
 enum MascotMiniToolArrowEdge { case top, bottom, left, right }
 
 /// Quiet, consistent card and input chrome shared by every compact tool.
 enum MiniToolSurfaceStyle {
+    // Cards on glass are a brighter inset layer (macOS 27 style) so text on them reads
+    // stronger than on the glass itself; mint only marks the selected item.
+    private static let insetFill = Color(nsColor: NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            ? NSColor.white.withAlphaComponent(0.07) : NSColor.white.withAlphaComponent(0.62)
+    })
     static func fill(light: Bool, emphasized: Bool = false) -> Color {
-        TransToolsTheme.accent.opacity(emphasized ? (light ? 0.10 : 0.16) : (light ? 0.045 : 0.075))
+        emphasized ? TransToolsTheme.accent.opacity(0.14) : insetFill
     }
     static func border(light: Bool, emphasized: Bool = false) -> Color {
-        TransToolsTheme.accent.opacity(emphasized ? (light ? 0.40 : 0.44) : (light ? 0.16 : 0.20))
+        emphasized ? TransToolsTheme.accent.opacity(0.55) : Color.primary.opacity(0.12)
     }
     static func inputBorder(light: Bool) -> Color {
-        TransToolsTheme.accent.opacity(light ? 0.22 : 0.26)
+        Color.primary.opacity(0.16)
     }
 }
 
-private final class MascotToolPanel: NSPanel {
+final class MascotToolPanel: NSPanel {
     var onClose: (() -> Void)?
     override func close() { onClose?(); orderOut(nil) }
+    /// Esc closes the panel (contracts/shell-ui.md §7).
+    override func cancelOperation(_ sender: Any?) { close() }
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
-}
-
-@MainActor final class MascotMiniToolsController {
-    let state = MascotMiniToolsState()
-    private var panel: NSPanel?
-    private weak var model: MeetingModel?
-    private var geometryObservers: [NSObjectProtocol] = []
-    private var placementRefreshWorkItem: DispatchWorkItem?
-    private var placementStableAfter = Date.distantPast
-    private var panelTool: MascotMiniTool?
-    private var heightBeforeConversation: CGFloat?
-    private var preferredPanelSize: CGSize?
-    private var applyingProgrammaticFrame = false
-    private var lastProgrammaticFrameSize: CGSize?
-    var mascotFacingTowardPanel: MascotFacing? {
-        guard panel?.isVisible == true else { return nil }
-        switch state.arrowEdge {
-        case .left: return .frontRight
-        case .right: return .frontLeft
-        case .top, .bottom: return .front
-        }
-    }
-    func show(_ tool: MascotMiniTool, model: MeetingModel) {
-        observeMascotGeometry(for: model)
-        self.model = model
-        state.translation.cancel()
-        state.tool = tool
-        model.mascotQuickSubtitle.hideCompact()
-        model.hideOverlay()
-        ConversationMiniChat.shared.hide()
-        model.mainWindow?.orderOut(nil)
-        if panel == nil {
-            preferredPanelSize = tool.defaultPanelSize
-            let placement = MascotMiniToolPlacement.resolve(
-                mascotFrame: placementAnchor(for: model),
-                screen: model.mascotWindow?.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? .zero,
-                preferredSize: preferredPanelSize ?? tool.defaultPanelSize, gap: 12, showArrow: false)
-            let window = MascotToolPanel(contentRect: placement.frame,
-                styleMask: [.titled, .closable, .resizable, .utilityWindow, .fullSizeContentView], backing: .buffered, defer: false)
-            window.onClose = { [weak self] in self?.hide() }
-            window.title = "Công cụ nhanh · \(MascotIdentity.name)"
-            window.titleVisibility = .hidden
-            window.titlebarAppearsTransparent = true
-            window.isMovableByWindowBackground = true
-            window.isOpaque = false
-            window.backgroundColor = .clear
-            window.hasShadow = false
-            window.titlebarSeparatorStyle = .none
-            window.standardWindowButton(.closeButton)?.isHidden = true
-            window.standardWindowButton(.miniaturizeButton)?.isHidden = true
-            window.standardWindowButton(.zoomButton)?.isHidden = true
-            window.identifier = NSUserInterfaceItemIdentifier("mascot-mini-tools")
-            window.isReleasedWhenClosed = false; window.hidesOnDeactivate = false
-            window.level = .floating
-            window.minSize = NSSize(width: min(380, placement.frame.width), height: min(280, placement.frame.height))
-            window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-            window.contentView = NSHostingView(rootView: MascotMiniToolsView(model: model, state: state,
-                hide: { [weak self] in self?.hide() },
-                openFull: { [weak self] in self?.openFull() }))
-            panel = window
-            panelTool = tool
-            if tool == .conversation { heightBeforeConversation = 300 }
-        }
-        // Apply the selected tool's preferred height before revealing a reused
-        // panel. Waiting for SwiftUI's onChange can briefly show the previous
-        // tool's size, especially when switching from the taller conversation.
-        updatePanelSize(for: tool)
-        // Selecting a tool closes the orbit and resizes the transparent mascot
-        // window. Ignore intermediate geometry notifications until SwiftUI has
-        // committed the compact layout, then place the panel once against the
-        // settled mascot bounds. This prevents the panel jumping vertically.
-        placementStableAfter = Date().addingTimeInterval(0.42)
-        updatePlacement(display: false)
-        panel?.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
-        schedulePlacementRefresh(after: 0.42)
-    }
-    func updatePanelSize(for tool: MascotMiniTool) {
-        guard let panel, let model, let mascot = model.mascotWindow,
-              let screen = mascot.screen ?? NSScreen.main else {
-            panelTool = tool
-            return
-        }
-        let previousTool = panelTool ?? tool
-        let transition = MascotMiniToolSizeTransition.applying(
-            currentSize: panel.frame.size, from: previousTool, to: tool,
-            restoreHeight: heightBeforeConversation)
-        let size: CGSize
-        if previousTool == tool {
-            size = preferredPanelSize ?? panel.frame.size
-        } else {
-            size = transition.size
-            preferredPanelSize = size
-        }
-        heightBeforeConversation = transition.conversationRestoreHeight
-        panelTool = tool
-        guard size != panel.frame.size else { return }
-        let placement = MascotMiniToolPlacement.resolve(
-            mascotFrame: placementAnchor(for: model), screen: screen.visibleFrame,
-            preferredSize: size, gap: 12, showArrow: false)
-        state.arrowEdge = placement.arrowEdge
-        state.arrowOffset = placement.arrowOffset
-        applyProgrammaticFrame(placement.frame, display: true)
-    }
-    private func observeMascotGeometry(for model: MeetingModel) {
-        guard self.model !== model || geometryObservers.isEmpty else { return }
-        geometryObservers.forEach(NotificationCenter.default.removeObserver)
-        geometryObservers.removeAll()
-        for name in [NSWindow.didMoveNotification, NSWindow.didResizeNotification, NSWindow.didChangeScreenNotification] {
-            geometryObservers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self, weak model] event in
-                MainActor.assumeIsolated {
-                    guard let self, let movedWindow = event.object as? NSWindow else { return }
-                    if movedWindow === self.panel {
-                        guard event.name == NSWindow.didResizeNotification else { return }
-                        let size = movedWindow.frame.size
-                        if self.applyingProgrammaticFrame || size == self.lastProgrammaticFrameSize {
-                            if size == self.lastProgrammaticFrameSize { self.lastProgrammaticFrameSize = nil }
-                            return
-                        }
-                        self.preferredPanelSize = movedWindow.frame.size
-                        self.lastProgrammaticFrameSize = nil
-                        return
-                    }
-                    guard let model, let mascot = model.mascotWindow,
-                          movedWindow === mascot, self.panel?.isVisible == true else { return }
-                    self.refreshPlacement()
-                }
-            })
-        }
-    }
-    private func updatePlacement(display: Bool) {
-        guard let panel, let mascot = model?.mascotWindow,
-              let screen = mascot.screen ?? NSScreen.main else { return }
-        let placement = MascotMiniToolPlacement.resolve(
-            mascotFrame: placementAnchor(for: model), screen: screen.visibleFrame,
-            preferredSize: preferredPanelSize ?? panel.frame.size, gap: 12, showArrow: false)
-        state.arrowEdge = placement.arrowEdge
-        state.arrowOffset = placement.arrowOffset
-        if panel.frame != placement.frame { applyProgrammaticFrame(placement.frame, display: display) }
-    }
-    private func applyProgrammaticFrame(_ frame: CGRect, display: Bool) {
-        guard let panel else { return }
-        lastProgrammaticFrameSize = frame.size
-        applyingProgrammaticFrame = true
-        defer { applyingProgrammaticFrame = false }
-        panel.setFrame(frame, display: display)
-    }
-    func refreshPlacement() {
-        guard panel?.isVisible == true else { return }
-        schedulePlacementRefresh(after: 0.06)
-    }
-    private func schedulePlacementRefresh(after delay: TimeInterval) {
-        placementRefreshWorkItem?.cancel()
-        let stableDelay = max(0, placementStableAfter.timeIntervalSinceNow)
-        let scheduledDelay = max(delay, stableDelay)
-        let work = DispatchWorkItem { [weak self] in
-            guard let self, self.panel?.isVisible == true else { return }
-            self.updatePlacement(display: true)
-        }
-        placementRefreshWorkItem = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + scheduledDelay, execute: work)
-    }
-    private func placementAnchor(for model: MeetingModel?) -> CGRect {
-        guard let model, let mascot = model.mascotWindow else { return .zero }
-        return MascotMiniToolPlacement.visualAnchor(windowFrame: mascot.frame, localBounds: model.mascotHeadBounds)
-    }
-    func hide(stopMiniReader: Bool = true) {
-        placementRefreshWorkItem?.cancel()
-        placementRefreshWorkItem = nil
-        state.translation.cancel()
-        if stopMiniReader, TTSService.shared.currentlySpeakingCaptionID == state.readerPlaybackID { TTSService.shared.stop() }
-        panel?.orderOut(nil)
-    }
-    func openFull() {
-        guard let model else { return }
-        let selected = state.tool
-        model.selectedDashboardTab = selected.rawValue
-        if selected == .notebook, let id = state.notebookSelection { model.selectedSessionID = id }
-        model.showMainWindow(preservingMiniReader: selected == .reader)
-    }
 }
 
 struct MascotMiniToolPlacement {
@@ -280,9 +111,7 @@ struct MascotMiniToolPlacement {
         }
 
         func clamped(_ origin: CGPoint) -> CGRect {
-            CGRect(x: min(max(origin.x, area.minX), area.maxX - size.width),
-                   y: min(max(origin.y, area.minY), area.maxY - size.height),
-                   width: size.width, height: size.height)
+            PopupPlacementResolver.fit(CGRect(origin: origin, size: size), in: screen, margin: margin)
         }
         let right = clamped(CGPoint(x: mascotFrame.maxX + gap, y: mascotFrame.midY - size.height / 2))
         let left = clamped(CGPoint(x: mascotFrame.minX - size.width - gap, y: mascotFrame.midY - size.height / 2))
@@ -538,83 +367,77 @@ struct MascotMiniToolBubble: InsettableShape {
     }
 }
 
-private struct MascotMiniToolsView: View {
+struct MascotMiniToolsView: View {
     @ObservedObject var model: MeetingModel
     @ObservedObject var state: MascotMiniToolsState
     let hide: () -> Void
     let openFull: () -> Void
     private let light = true
-    private var surface: Color { Color(red: 0.995, green: 1.0, blue: 0.995) }
-    private var ink: Color { Color(red: 0.13, green: 0.17, blue: 0.16) }
-    private var softMint: Color { TransToolsTheme.accent }
-    private var panelOutline: LinearGradient {
-        LinearGradient(
-            colors: [
-                Color(red: 0.67, green: 0.80, blue: 0.76),
-                TransToolsTheme.accent.opacity(0.92),
-                Color(red: 0.57, green: 0.73, blue: 0.68)
-            ],
-            startPoint: .topLeading,
-            endPoint: .bottomTrailing
-        )
-    }
-    private let contentLeadingInset: CGFloat = 16
-    private let contentTrailingInset: CGFloat = 16
-    private let contentTopInset: CGFloat = 14
-    private let contentBottomInset: CGFloat = 14
+    private let contentLeadingInset: CGFloat = TransToolsLayout.mini
+    private let contentTrailingInset: CGFloat = TransToolsLayout.mini
+    private let contentTopInset: CGFloat = TransToolsLayout.mini
+    private let contentBottomInset: CGFloat = TransToolsLayout.mini
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Image(systemName: state.tool.icon).foregroundStyle(softMint)
-                Text(state.tool.title).font(.headline).foregroundStyle(ink)
-                Spacer()
-                Button(action: openFull) { Image(systemName: "arrow.up.left.and.arrow.down.right").frame(width: 28, height: 28) }
-                    .buttonStyle(MiniToolHUDIconButtonStyle(light: light))
-                    .help("Mở đầy đủ, giữ nội dung đang nhập").accessibilityLabel("Mở đầy đủ")
-                Button(action: hide) { Image(systemName: "xmark").frame(width: 28, height: 28) }
-                    .buttonStyle(MiniToolHUDIconButtonStyle(light: light, close: true))
-                    .help("Thu gọn về mascot").accessibilityLabel("Thu gọn về mascot")
-            }
-            .padding(.leading, contentLeadingInset).padding(.trailing, contentTrailingInset)
-            .padding(.top, 6).padding(.bottom, 10)
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
+            // One header row: the tool (a menu to switch tools), then expand and close.
+            HStack(spacing: 6) {
+                Menu {
                     ForEach(MascotMiniTool.allCases) { tool in
-                        Button {
-                            state.translation.cancel(); state.tool = tool
-                        } label: {
-                            Image(systemName: tool.icon).frame(width: 34, height: 30)
-                                .background(state.tool == tool ? MiniToolSurfaceStyle.fill(light: light, emphasized: true) : Color.clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(MiniToolSurfaceStyle.border(light: light, emphasized: state.tool == tool), lineWidth: 1))
-                        }.buttonStyle(.plain).foregroundStyle(softMint).help(tool.title).accessibilityLabel(tool.title)
+                        Button { state.translation.cancel(); state.tool = tool } label: {
+                            Label(tool.title, systemImage: tool.icon)
+                        }
                     }
-                    Button {
-                        hide(); model.toggleOverlay()
-                    } label: { Image(systemName: "captions.bubble").frame(width: 34, height: 30) }
-                        .buttonStyle(MiniToolHUDIconButtonStyle(light: light)).help("Phụ đề gọn")
-                }.padding(.leading, contentLeadingInset).padding(.trailing, contentTrailingInset)
-            }.padding(.bottom, 8)
-            Divider().overlay(TransToolsTheme.accent.opacity(0.20))
+                } label: {
+                    HStack(spacing: 8) {
+                        FeatureIcon(symbol: state.tool.icon, color: .forTab(state.tool.rawValue), size: 22)
+                        Text(state.tool.title).font(.system(size: 13, weight: .semibold))
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(.glassSecondary)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .menuStyle(.button)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("Đổi công cụ")
+                .accessibilityLabel("Công cụ: \(state.tool.title)")
+                Spacer()
+                Button { model.miniTools.toggleExpanded() } label: {
+                    Image(systemName: state.expanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                        .frame(width: 26, height: 26)
+                }
+                .buttonStyle(MiniToolHUDIconButtonStyle(light: light))
+                .help(state.expanded ? "Thu gọn" : (state.tool == .settings ? "Mở cửa sổ Cài đặt" : "Mở rộng, giữ nội dung đang nhập"))
+                .accessibilityLabel(state.expanded ? "Thu gọn" : "Mở rộng")
+                Button(action: hide) { Image(systemName: "xmark").frame(width: 26, height: 26) }
+                    .buttonStyle(MiniToolHUDIconButtonStyle(light: light, close: true))
+                    .help("Đóng (Esc)").accessibilityLabel("Đóng panel")
+            }
+            .padding(.horizontal, 12).padding(.top, 10).padding(.bottom, 8)
+            PanelHairline()
+            if state.expanded {
+                expandedContent
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
             Group {
                 switch state.tool {
                 case .translation:
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("Nhập câu để dịch, soạn lời trả lời hoặc hỏi cuộc họp.")
-                            .font(.caption).foregroundStyle(.secondary)
                         if state.translation.latest == nil {
                             Spacer(minLength: 8)
-                            VStack(spacing: 8) {
+                            VStack(spacing: 6) {
                                 Image(systemName: "text.bubble")
-                                    .font(.system(size: 22, weight: .regular))
-                                    .foregroundStyle(softMint.opacity(0.68))
+                                    .font(.system(size: 20, weight: .regular))
+                                    .foregroundStyle(.glassTertiary)
                                 Text("Kết quả sẽ hiện ở đây")
-                                    .font(.system(size: 13, weight: .medium))
-                                    .foregroundStyle(softMint.opacity(0.72))
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(.glassSecondary)
                             }
                             .frame(maxWidth: .infinity)
                             Spacer(minLength: 8)
                         }
-                        SubtitleQuickComposer(model: model, store: state.translation)
+                        SubtitleQuickComposer(model: model, store: state.translation, contentPadding: 0)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 case .reader: MiniReader(model: model, state: state)
@@ -626,12 +449,11 @@ private struct MascotMiniToolsView: View {
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
                 .padding(.leading, contentLeadingInset).padding(.trailing, contentTrailingInset)
                 .padding(.top, contentTopInset).padding(.bottom, contentBottomInset)
+            }
         }
         .padding(.bottom, 1)
-        .background { MiniToolPanelBackground() }
-        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .foregroundStyle(ink).tint(TransToolsTheme.accent)
-        .environment(\.colorScheme, .light)
+        .glassPanelStyle(cornerRadius: 14)
+        .tint(TransToolsTheme.accent)
         .buttonStyle(.plain)
         .ignoresSafeArea(.container, edges: .top)
         .onChange(of: model.isOverlayVisible) { _, visible in if visible { hide() } }
@@ -644,53 +466,34 @@ private struct MascotMiniToolsView: View {
     }
 }
 
-struct MiniToolPaperGrid: View {
-    var light = true
-    var body: some View {
-        Canvas { context, size in
-            let spacing: CGFloat = 26
-            var path = Path()
-            stride(from: CGFloat(0), through: size.width, by: spacing).forEach { x in
-                path.move(to: CGPoint(x: x, y: 0)); path.addLine(to: CGPoint(x: x, y: size.height))
+extension MascotMiniToolsView {
+    /// The full view of the former dashboard tab, at panel size (research R14).
+    @ViewBuilder var expandedContent: some View {
+        switch state.tool {
+        case .translation: QuickTranslateView(model: model)
+        case .notebook: MeetingNotebookView(model: model)
+        case .learning: LanguageLearningDashboardView(model: model)
+        case .conversation: AIConversationView(model: model, manager: LanguageLearningManager.shared)
+        case .reader:
+            // Same 20 pt inset as the other expanded tools; the editor grows to fill the panel
+            // and only scrolls when the panel is shorter than the reader needs.
+            GeometryReader { geo in
+                ScrollView {
+                    SharedTextReaderView(model: model)
+                        .padding(TransToolsLayout.page)
+                        .frame(height: max(geo.size.height, 500))
+                }
             }
-            stride(from: CGFloat(0), through: size.height, by: spacing).forEach { y in
-                path.move(to: CGPoint(x: 0, y: y)); path.addLine(to: CGPoint(x: size.width, y: y))
-            }
-            context.stroke(path, with: .color(TransToolsTheme.accent.opacity(light ? 0.075 : 0.14)), lineWidth: 0.7)
+        case .settings: MiniToolSettings(model: model).padding(TransToolsLayout.mini)
         }
-        .accessibilityHidden(true)
-        .allowsHitTesting(false)
     }
 }
 
 struct MiniToolPanelBackground: View {
     var light = true
-    private var surface: Color {
-        light ? Color(red: 0.995, green: 1.0, blue: 0.995) : Color(red: 0.055, green: 0.10, blue: 0.095)
-    }
-    private var outline: LinearGradient {
-        LinearGradient(colors: light
-                       ? [Color(red: 0.67, green: 0.80, blue: 0.76), TransToolsTheme.accent.opacity(0.92), Color(red: 0.57, green: 0.73, blue: 0.68)]
-                       : [TransToolsTheme.accent.opacity(0.72), TransToolsTheme.accent.opacity(0.96), TransToolsTheme.accent.opacity(0.62)],
-                       startPoint: .topLeading, endPoint: .bottomTrailing)
-    }
+    /// Boards use the shared glass surface: no paper grid, no heavy frame (FR-017b).
     var body: some View {
-        RoundedRectangle(cornerRadius: 20, style: .continuous).fill(surface)
-            .overlay {
-                MiniToolPaperGrid(light: light)
-                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-                    .padding(2)
-            }
-            .overlay {
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .strokeBorder(outline, lineWidth: 2.4)
-            }
-            .overlay {
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(Color(red: 0.36, green: 0.52, blue: 0.48).opacity(0.12), lineWidth: 0.8)
-                    .padding(4)
-                    .allowsHitTesting(false)
-            }
+        GlassPanelBackground(cornerRadius: 16)
     }
 }
 
@@ -700,18 +503,15 @@ struct MiniToolHUDIconButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var enabled
     @State private var hovered = false
     func makeBody(configuration: Configuration) -> some View {
-        let tint = close ? Color(red: 0.96, green: 0.43, blue: 0.43) : TransToolsTheme.accent
+        // Borderless like toolbar buttons: a soft fill only on hover and press.
         return configuration.label
             .font(.system(size: 12, weight: .semibold))
-            .foregroundStyle(close ? tint : (light ? TransToolsTheme.accent : Color(red: 0.65, green: 0.88, blue: 0.79)))
-            .background(close
-                ? Color.white.opacity(hovered ? 1 : 0.94)
-                : tint.opacity(hovered ? (light ? 0.12 : 0.20) : (light ? 0.05 : 0.09)),
-                in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(
-                close ? tint.opacity(hovered ? 0.70 : 0.42) : tint.opacity(hovered ? 0.50 : 0.22), lineWidth: 1))
-            .opacity(enabled ? (configuration.isPressed ? 0.72 : 1) : 0.45)
-            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .foregroundStyle(hovered || configuration.isPressed ? AnyShapeStyle(.primary) : AnyShapeStyle(.glassSecondary))
+            .background(Color.primary.opacity(configuration.isPressed ? 0.14 : (hovered ? 0.08 : 0)),
+                        in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .opacity(enabled ? 1 : 0.45)
+            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .animation(.easeOut(duration: 0.12), value: hovered)
             .transToolsButtonCursor()
             .onHover { hovered = $0 }
     }
@@ -724,10 +524,10 @@ private struct MiniReader: View {
     @AppStorage("SubtitleHUDLight") private var light = false
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Picker("Ngôn ngữ", selection: $state.readerLanguage) {
+            TransToolsPickerMenu(title: "Ngôn ngữ", selection: $state.readerLanguage, current: state.readerLanguage.displayName) {
                 ForEach(AppLanguage.allCases) { Text($0.displayName).tag($0) }
-            }.controlSize(.large)
-            Text("Nhập hoặc dán văn bản để nghe. Mở đầy đủ để chọn truyện và lưu audio.").font(.caption).foregroundStyle(.secondary)
+            }
+            Text("Nhập hoặc dán văn bản để nghe. Mở đầy đủ để chọn truyện và lưu audio.").font(.caption).foregroundStyle(.glassSecondary)
             ZStack(alignment: .topLeading) {
                 TextEditor(text: $state.readerText).font(.system(size: 15))
                     .scrollContentBackground(.hidden).padding(8)
@@ -748,7 +548,7 @@ private struct MiniReader: View {
                     ? "\(state.readerText.count)/5.000 · Hãy rút gọn văn bản"
                     : "\(state.readerText.count)/5.000 ký tự")
                     .font(.caption)
-                    .foregroundStyle(state.readerText.count > 5000 ? Color.red : Color.secondary)
+                    .foregroundStyle(state.readerText.count > 5000 ? Color.red : Color.glassSecondary)
                 Spacer()
                 Button { if tts.currentlySpeakingCaptionID == state.readerPlaybackID { tts.stop() } } label: { Label("Dừng", systemImage: "stop.fill") }
                     .disabled(!tts.isSpeaking || tts.currentlySpeakingCaptionID != state.readerPlaybackID)
@@ -798,7 +598,7 @@ private struct MiniConversation: View {
             }
             if conversation.active || conversation.status != ConversationController.idleStatus {
                 Label(conversation.status, systemImage: conversation.active ? "waveform" : "info.circle")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.caption).foregroundStyle(.glassSecondary)
                     .lineLimit(2).minimumScaleFactor(0.85)
             }
             if conversation.turns.isEmpty && conversation.draft.isEmpty {
@@ -814,7 +614,7 @@ private struct MiniConversation: View {
                         Text(conversation.status == ConversationController.idleStatus
                              ? "Bật micro hoặc nhập tin nhắn bên dưới để bắt đầu."
                              : "Xem thông báo phía trên, hoặc thử lại sau khi khắc phục.")
-                            .font(.caption).foregroundStyle(.secondary)
+                            .font(.caption).foregroundStyle(.glassSecondary)
                             .multilineTextAlignment(.center)
                     }
                     Spacer(minLength: 0)
@@ -824,7 +624,7 @@ private struct MiniConversation: View {
             } else {
                 if conversation.turns.count > 12 {
                     Label("Hiển thị 12 lượt gần nhất · Mở đầy đủ để xem toàn bộ", systemImage: "ellipsis.bubble")
-                        .font(.caption2).foregroundStyle(.secondary)
+                        .font(.caption2).foregroundStyle(.glassSecondary)
                         .lineLimit(1).minimumScaleFactor(0.8)
                 }
                 ScrollViewReader { proxy in
@@ -834,13 +634,13 @@ private struct MiniConversation: View {
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text(turn.speaker == "Bạn" ? "Bạn" : MascotIdentity.name).font(.caption.bold()).foregroundStyle(TransToolsTheme.accent)
                                     Text(turn.text).textSelection(.enabled)
-                                    if conversation.bilingual, let meaning = turn.translation { Text(meaning).font(.caption).foregroundStyle(.secondary) }
+                                    if conversation.bilingual, let meaning = turn.translation { Text(meaning).font(.caption).foregroundStyle(.glassSecondary) }
                                 }.padding(10).frame(maxWidth: .infinity, alignment: .leading)
                                     .background(MiniToolSurfaceStyle.fill(light: light, emphasized: true), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                                     .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
                                         .strokeBorder(MiniToolSurfaceStyle.border(light: light), lineWidth: 1))
                             }
-                            if !conversation.draft.isEmpty { Text(conversation.draft).foregroundStyle(.secondary) }
+                            if !conversation.draft.isEmpty { Text(conversation.draft).foregroundStyle(.glassSecondary) }
                             Color.clear.frame(height: 1).id("latest")
                         }
                     }
@@ -851,7 +651,7 @@ private struct MiniConversation: View {
                 }
             }
             MiniConversationInput(model: model, state: state)
-            if model.running { Text("Dừng cuộc họp trước khi bật micro trò chuyện.").font(.caption).foregroundStyle(.secondary) }
+            if model.running { Text("Dừng cuộc họp trước khi bật micro trò chuyện.").font(.caption).foregroundStyle(.glassSecondary) }
         }
     }
 }
@@ -866,7 +666,7 @@ struct MiniConversationInput: View {
         HStack {
             TextField("", text: $state.conversationInput,
                       prompt: Text("Nhập câu để nói chuyện…")
-                        .foregroundColor(light ? Color.secondary : Color.white.opacity(0.62)))
+                        .foregroundColor(light ? Color.glassSecondary : Color.white.opacity(0.62)))
                 .textFieldStyle(.plain)
                 .foregroundStyle(light ? Color.primary : Color.white.opacity(0.94))
                 .padding(.horizontal, 10).frame(height: 34)
@@ -914,11 +714,11 @@ private struct MiniNotebook: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass").font(.system(size: 12)).foregroundStyle(.secondary)
+                Image(systemName: "magnifyingglass").font(.system(size: 12)).foregroundStyle(.glassSecondary)
                 TextField("Tìm tên bản ghi…", text: $query).textFieldStyle(.plain)
                 if !query.isEmpty {
                     Button { query = "" } label: { Image(systemName: "xmark.circle.fill").frame(width: 22, height: 22) }
-                        .buttonStyle(.plain).foregroundStyle(.secondary)
+                        .buttonStyle(.plain).foregroundStyle(.glassSecondary)
                         .help("Xóa tìm kiếm").accessibilityLabel("Xóa tìm kiếm")
                 }
             }
@@ -933,7 +733,7 @@ private struct MiniNotebook: View {
                         Text(model.sessions.isEmpty ? "Chưa có bản ghi" : "Không tìm thấy bản ghi")
                             .font(.subheadline.weight(.semibold)).foregroundStyle(TransToolsTheme.accent)
                         Text(model.sessions.isEmpty ? "Các cuộc họp và cuộc trò chuyện đã lưu sẽ xuất hiện ở đây." : "Thử từ khóa khác hoặc xóa nội dung tìm kiếm.")
-                            .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                            .font(.caption).foregroundStyle(.glassSecondary).multilineTextAlignment(.center)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .padding(16)
@@ -944,7 +744,7 @@ private struct MiniNotebook: View {
                                 VStack(alignment: .leading, spacing: 5) {
                                     Text(session.title).font(.subheadline.bold()).lineLimit(2)
                                     Text("\(session.captions.count) đoạn · \(durationLabel(session.durationSeconds))")
-                                        .font(.caption).foregroundStyle(.secondary)
+                                        .font(.caption).foregroundStyle(.glassSecondary)
                                 }.padding(10).frame(maxWidth: .infinity, alignment: .leading)
                                     .background(MiniToolSurfaceStyle.fill(light: light, emphasized: state.notebookSelection == session.id), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                                     .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(MiniToolSurfaceStyle.border(light: light, emphasized: state.notebookSelection == session.id), lineWidth: 1))
@@ -982,7 +782,7 @@ private struct MiniVocabularyReview: View {
                     Label("Ôn từ đến hạn", systemImage: "sparkles.rectangle.stack.fill")
                         .font(.caption.weight(.semibold)).foregroundStyle(TransToolsTheme.accent)
                     Text(item.word).font(.title2.bold()).multilineTextAlignment(.center)
-                    if revealed { Text(item.meaning).font(.body).multilineTextAlignment(.center).foregroundStyle(.secondary) }
+                    if revealed { Text(item.meaning).font(.body).multilineTextAlignment(.center).foregroundStyle(.glassSecondary) }
                 }
                 .frame(maxWidth: .infinity)
                 .padding(16)
@@ -1007,7 +807,7 @@ private struct MiniVocabularyReview: View {
                     Text(selectedLanguageItems.isEmpty
                          ? "Lưu từ mới từ Dịch nhanh hoặc mở Sổ tay để bắt đầu học."
                          : "Chưa có từ đến hạn. Mở đầy đủ để học bài mới.")
-                        .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                        .font(.caption).foregroundStyle(.glassSecondary).multilineTextAlignment(.center)
                 }
                 .frame(maxWidth: .infinity)
                 .padding(16)
@@ -1033,13 +833,12 @@ private struct MiniToolSettings: View {
                     .onChange(of: quickSubtitle) { _, _ in model.mascotQuickSubtitle.refresh() }
                 Toggle("Phụ đề nền sáng", isOn: $light)
                 Toggle("Mascot trong phụ đề đầy đủ", isOn: $hudMascot)
-                Toggle("Đi dạo khi rảnh", isOn: $model.isDockWalkEnabled)
             }
             .padding(14)
             .background(MiniToolSurfaceStyle.fill(light: light), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .strokeBorder(MiniToolSurfaceStyle.border(light: light), lineWidth: 1))
-            Text("Mở đầy đủ để quản lý mô hình, giọng đọc, kết nối AI và phím tắt.").font(.caption).foregroundStyle(.secondary)
+            Text("Mở đầy đủ để quản lý mô hình, giọng đọc, kết nối AI và phím tắt.").font(.caption).foregroundStyle(.glassSecondary)
             Spacer()
         }
     }

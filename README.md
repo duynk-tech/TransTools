@@ -6,7 +6,7 @@ Dịch cuộc họp, lưu kiến thức và luyện giao tiếp cùng Chip Chip.
 
 ## Tính năng
 
-- **Cuộc họp:** chọn nguồn âm thanh trước khi bắt đầu; nhận diện giọng nói, dịch theo đoạn và xem tiếng gốc, bản dịch hoặc song ngữ. Phụ đề nổi hoạt động khi đóng cửa sổ chính.
+- **Cuộc họp:** chọn nguồn âm thanh trước khi bắt đầu; nhận diện giọng nói, dịch theo đoạn và xem tiếng gốc, bản dịch hoặc song ngữ. Bật luồng **Tôi** để dịch cả giọng của bạn qua micro (Việt → Anh) song song với luồng **Đối tác** (Anh → Việt); mỗi câu có nhãn người nói và câu micro nghi là tiếng loa vọng lại được lọc. Bảng thuật ngữ áp dụng cho nhận diện, Apple Translate và AI. Phụ đề nổi hoạt động khi đóng cửa sổ chính, có 5 cỡ chữ, chỉnh độ mờ nền và có thể ẩn khỏi chia sẻ màn hình. Phím tắt: ⌘⇧R bắt đầu/dừng, ⌘⇧T phụ đề, ⌘⇧M luồng Tôi, ⌘⇧L ghim.
 - **Dịch nhanh:** dịch theo chuyên ngành, sửa ngữ pháp, dịch Việt → Anh theo phong cách đã chọn, nhận diện chữ trong ảnh và đọc văn bản thành audio.
 - **Sổ tay:** lưu phụ đề và hội thoại, tìm kiếm, ghi chú và xuất Word/TXT/SRT. Có key AI thì có thể tóm tắt nội dung cuộc họp.
 - **Học ngôn ngữ:** tiếng Anh, Nhật, Trung và Hàn; mục tiêu hằng ngày, từ vựng theo ngôn ngữ, flashcard, Chữ & Viết và luyện giao tiếp. Cùng Chip Chip mở bảng học riêng cạnh mascot.
@@ -33,7 +33,7 @@ Tải [DMG hoặc ZIP](https://trans-tools.vercel.app/releases). Với DMG, kéo
 
 API key được mã hóa cục bộ bằng CryptoKit AES-GCM, không dùng Keychain. Mã hóa không thay thế việc bảo vệ tài khoản và máy đang đăng nhập.
 
-Nhận diện có chế độ Local; khả năng tùy ngôn ngữ và hệ thống. Apple Translate dùng bộ ngôn ngữ Local. Giọng tự nhiên Local xử lý audio trên máy sau khi tải mô hình. Khi chọn Google hoặc AI trực tuyến, nội dung cần dịch/đọc được gửi tới dịch vụ tương ứng. OCR nhận diện bằng Apple Vision; kiểm tra chữ trước khi dịch.
+Nhận diện có chế độ Local; khả năng tùy ngôn ngữ và hệ thống. Khi một ngôn ngữ không nhận diện được trên máy, cuộc họp dừng luồng đó và hỏi trước khi dùng nhận diện trực tuyến của Apple; lựa chọn được lưu theo từng ngôn ngữ. Cuộc họp hai luồng áp dụng cùng quy tắc cho cả micro (luồng Tôi) và âm thanh hệ thống (luồng Đối tác); app không lưu audio và không tự đổi sang dịch trực tuyến. Apple Translate dùng bộ ngôn ngữ Local. Giọng tự nhiên Local xử lý audio trên máy sau khi tải mô hình. Khi chọn Google hoặc AI trực tuyến, nội dung cần dịch/đọc được gửi tới dịch vụ tương ứng. OCR nhận diện bằng Apple Vision; kiểm tra chữ trước khi dịch.
 
 Bản ghi phát âm cơ bản dùng nguồn thu âm tham chiếu; xem [tài liệu nguồn](docs/letter-pronunciation.md) và phần Giới thiệu trong app. Không xem TTS là nguồn chứng nhận phát âm cơ bản.
 
@@ -43,7 +43,7 @@ Bản ghi phát âm cơ bản dùng nguồn thu âm tham chiếu; xem [tài li�
 git clone https://github.com/duynk-tech/TransTools.git
 cd TransTools
 ./scripts/build-app.sh
-open build/TransTools.app
+open build.noindex/TransTools.app
 ```
 
 ```bash
@@ -60,6 +60,8 @@ Lệnh đóng gói tạo ZIP, DMG và SHA256. Workflow `.github/workflows/releas
 - [Giọng tự nhiên Local](docs/local-natural-tts.md)
 - [Mô hình theo ngôn ngữ, quản lý bộ nhớ và kiểm thử VieNeu/Qwen](docs/language-voice-routing.md)
 - [Dịch cuộc họp Local](docs/local-meeting-translation.md)
+- [Dịch cuộc họp hai luồng Anh–Việt](docs/realtime-en-vi-meeting.md)
+- [Bộ quy chuẩn giao diện](docs/design/ui-guidelines.md)
 - [Bảng học cùng Chip Chip](docs/learning-studio.md)
 - [Rà soát giao diện](docs/ui-design-audit.md)
 - [Hướng dẫn phiên bản Windows (.exe)](docs/windows-build-guide.md)

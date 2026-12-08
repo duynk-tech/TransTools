@@ -1,3 +1,4 @@
+import SharedCore
 import SwiftUI
 
 struct PersonalVoiceRecorderView: View {
@@ -16,10 +17,10 @@ struct PersonalVoiceRecorderView: View {
                 Label("Thu giọng của tôi", systemImage: "mic.fill")
                     .font(.title2.bold()).foregroundStyle(TransToolsTheme.accent)
                 Spacer()
-                Button("Xong") { dismiss() }.buttonStyle(TransToolsActionButtonStyle()).disabled(locked)
+                Button("Đóng") { dismiss() }.buttonStyle(TransToolsActionButtonStyle()).disabled(locked)
             }
             Text("Đọc tự nhiên trong 3–8 giây, ở nơi yên tĩnh. Bản thu chỉ lưu trên thiết bị.")
-                .font(.subheadline).foregroundStyle(.secondary)
+                .font(.subheadline).foregroundStyle(.glassSecondary)
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     HStack {
@@ -43,7 +44,7 @@ struct PersonalVoiceRecorderView: View {
                     Toggle("Tô chữ dẫn nhịp đọc", isOn: $guide).tint(TransToolsTheme.accent)
                         .disabled(manager.recording || preparing)
                     Text("Chữ sáng theo nhịp gợi ý, không theo dõi chính xác giọng nói. Đọc liền mạch, không cần chạy theo từng chữ.")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.caption).foregroundStyle(.glassSecondary)
                     HStack(spacing: 12) {
                         Button {
                             if manager.recording { manager.stop() }
@@ -74,7 +75,7 @@ struct PersonalVoiceRecorderView: View {
                         }.padding(14).transToolsPanel()
                     }
                     if locked { ProgressView().controlSize(.small) }
-                    Text(manager.status).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Text(manager.status).font(.callout).foregroundStyle(.glassSecondary).fixedSize(horizontal: false, vertical: true)
                     if !manager.transcript.isEmpty {
                         Text("Lời đọc nhận diện: " + manager.transcript).font(.callout).textSelection(.enabled)
                     }
@@ -82,9 +83,9 @@ struct PersonalVoiceRecorderView: View {
             }
             Divider()
             Text("AI chỉ tạo đoạn văn. Lưu bản thu gốc, sau đó chọn mô hình tương thích để tạo và đọc thử giọng cá nhân.")
-                .font(.caption).foregroundStyle(.secondary)
+                .font(.caption).foregroundStyle(.glassSecondary)
         }
-        .padding(24).frame(width: 720, height: 660)
+        .padding(TransToolsLayout.page).transToolsSheetSize(width: 720, height: 660)
         .background(Color.white)
         .onAppear { if !manager.ready { manager.generateScript() } }
         .onDisappear { startTask?.cancel(); manager.cancelRecording() }

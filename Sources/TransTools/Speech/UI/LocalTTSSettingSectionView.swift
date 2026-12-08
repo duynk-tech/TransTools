@@ -1,3 +1,4 @@
+import SharedCore
 import SwiftUI
 
 public struct LocalTTSSettingSectionView: View {
@@ -31,7 +32,7 @@ public struct LocalTTSSettingSectionView: View {
     private var systemVoiceCard: some View {
         HStack(alignment: .top, spacing: 12) {
             Image(systemName: (!modelManager.isNaturalVoiceEnabled && !tts.useEdgeNaturalVoice) ? "largecircle.fill.circle" : "circle")
-                .foregroundStyle((!modelManager.isNaturalVoiceEnabled && !tts.useEdgeNaturalVoice) ? Color.accentColor : Color.secondary)
+                .foregroundStyle((!modelManager.isNaturalVoiceEnabled && !tts.useEdgeNaturalVoice) ? Color.accentColor : Color.glassSecondary)
                 .font(.system(size: 16))
                 .padding(.top, 2)
 
@@ -40,7 +41,7 @@ public struct LocalTTSSettingSectionView: View {
                     .font(.subheadline).bold()
                 Text("Offline • Nhanh • Không cần tải")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.glassSecondary)
             }
             Spacer()
         }
@@ -67,7 +68,7 @@ public struct LocalTTSSettingSectionView: View {
                 .foregroundStyle(Color.accentColor)
             VStack(alignment: .leading, spacing: 4) {
                 Text("Giọng AI trực tuyến · Edge").font(.subheadline).bold()
-                Text("Cần mạng • Nội dung đọc gửi tới dịch vụ giọng nói").font(.caption).foregroundStyle(.secondary)
+                Text("Cần mạng • Nội dung đọc gửi tới dịch vụ giọng nói").font(.caption).foregroundStyle(.glassSecondary)
             }
             Spacer()
         }
@@ -81,7 +82,7 @@ public struct LocalTTSSettingSectionView: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 12) {
                 Image(systemName: modelManager.isNaturalVoiceEnabled ? "largecircle.fill.circle" : "circle")
-                    .foregroundStyle(modelManager.isNaturalVoiceEnabled ? Color.accentColor : Color.secondary)
+                    .foregroundStyle(modelManager.isNaturalVoiceEnabled ? Color.accentColor : Color.glassSecondary)
                     .font(.system(size: 16))
                     .padding(.top, 2)
 
@@ -101,7 +102,7 @@ public struct LocalTTSSettingSectionView: View {
 
                     Text("Supertonic 3 • Offline sau khi tải • Việt, Anh, Nhật, Hàn")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.glassSecondary)
                 }
                 Spacer()
             }
@@ -146,7 +147,7 @@ public struct LocalTTSSettingSectionView: View {
                     Text("Giấy phép giọng tự nhiên")
                         .font(.system(size: 23, weight: .bold))
                     Text("Supertonic 3 · BigScience Open RAIL-M")
-                        .font(.system(size: 12)).foregroundStyle(.secondary)
+                        .font(.system(size: 12)).foregroundStyle(.glassSecondary)
                 }
                 Spacer(minLength: 0)
             }
@@ -157,12 +158,12 @@ public struct LocalTTSSettingSectionView: View {
             Divider()
             VStack(alignment: .leading, spacing: 14) {
                 Text("Vui lòng đọc giấy phép trước khi tải mô hình. Giấy phép quy định các điều kiện sử dụng và phân phối.")
-                    .font(.system(size: 13)).foregroundStyle(.secondary)
+                    .font(.system(size: 13)).foregroundStyle(.glassSecondary)
                     .fixedSize(horizontal: false, vertical: true)
                 HStack {
                     Text("Nội dung giấy phép gốc").font(.system(size: 12, weight: .semibold))
                     Spacer()
-                    Text("English · 18/08/2022").font(.system(size: 11)).foregroundStyle(.secondary)
+                    Text("English · 18/08/2022").font(.system(size: 11)).foregroundStyle(.glassSecondary)
                 }
                 ScrollView {
                     Text(Self.modelLicense)
@@ -178,7 +179,7 @@ public struct LocalTTSSettingSectionView: View {
             Divider()
             VStack(alignment: .leading, spacing: 14) {
                 Text("Chọn “Đồng ý & Tải giọng” nghĩa là bạn đồng ý tuân thủ giấy phép này.")
-                    .font(.system(size: 11)).foregroundStyle(.secondary)
+                    .font(.system(size: 11)).foregroundStyle(.glassSecondary)
                 HStack {
                     Button("Để sau") { showLicense = false }
                         .buttonStyle(SpeechSettingsButtonStyle())
@@ -196,7 +197,7 @@ public struct LocalTTSSettingSectionView: View {
             }
             .padding(24)
         }
-        .frame(width: 680, height: 590)
+        .transToolsSheetSize(width: 680, height: 590)
     }
 
     private static var modelLicense: String {
@@ -211,11 +212,11 @@ public struct LocalTTSSettingSectionView: View {
             HStack {
                 Text("Chưa cài đặt")
                     .font(.caption).bold()
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.glassSecondary)
                 Spacer()
                 Text("Dung lượng tải: \(defaultManifest.formattedSize)")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.glassSecondary)
             }
 
             Button(action: {
@@ -252,7 +253,7 @@ public struct LocalTTSSettingSectionView: View {
                 let totalMB = ByteCountFormatter.string(fromByteCount: total, countStyle: .file)
                 Text("\(writtenMB) / \(totalMB)")
                     .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.glassSecondary)
 
                 Spacer()
 
@@ -272,7 +273,7 @@ public struct LocalTTSSettingSectionView: View {
                 .controlSize(.large)
             Text("Đang kiểm tra tính toàn vẹn và cài đặt mô hình…")
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.glassSecondary)
         }
         .padding(.vertical, 4)
     }
@@ -293,7 +294,7 @@ public struct LocalTTSSettingSectionView: View {
             HStack {
                 Text("Dung lượng: \(modelManager.diskUsageFormatted) · Phiên bản: v\(version)")
                     .font(.caption2)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.glassSecondary)
                 Spacer()
             }
 
@@ -334,7 +335,7 @@ public struct LocalTTSSettingSectionView: View {
             if let updateMsg = updateCheckMessage {
                 Text(updateMsg)
                     .font(.caption2)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.glassSecondary)
             }
         }
         .confirmationDialog(
@@ -395,7 +396,7 @@ struct SpeechPlaybackSettingsView: View {
                                 .font(.system(size: 18))
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(policy == .interruptCurrent ? "Ưu tiên câu mới" : "Đọc tuần tự").font(.system(size: 13, weight: .semibold))
-                                Text(policy == .interruptCurrent ? "Ngắt câu đang đọc" : "Xếp hàng và đọc hết từng câu").font(.caption).foregroundStyle(.secondary)
+                                Text(policy == .interruptCurrent ? "Ngắt câu đang đọc" : "Xếp hàng và đọc hết từng câu").font(.caption).foregroundStyle(.glassSecondary)
                             }
                             Spacer(minLength: 0)
                         }

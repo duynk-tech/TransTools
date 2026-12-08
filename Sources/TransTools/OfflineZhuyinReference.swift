@@ -1,3 +1,4 @@
+import SharedCore
 import SwiftUI
 
 private struct ZhuyinRecording: Decodable, Identifiable {
@@ -30,7 +31,7 @@ struct OfflineZhuyinReferenceView: View {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Bản ghi nguồn chính thức · phát offline").font(.subheadline.bold())
                 Text("Chú âm dùng cho Mandarin Đài Loan. Đây là mẫu đọc ký hiệu Chú âm, khác với chữ Hán và pinyin; không dùng các file này thay cho âm của 12 chữ phía trên.")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.caption).foregroundStyle(.glassSecondary)
                 if ZhuyinCatalog.bundled.isEmpty {
                     Text("Không tải được bộ bản ghi Chú âm. Hãy mở nguồn học bên dưới.").foregroundStyle(.red)
                 } else {
@@ -39,7 +40,7 @@ struct OfflineZhuyinReferenceView: View {
                             Button { audio.playResource("Zhuyin/\(entry.file)", id: entry.id) } label: {
                                 Text(entry.symbol).font(.system(size: 22)).frame(maxWidth: .infinity).padding(.vertical, 9)
                             }.buttonStyle(TransToolsActionButtonStyle())
-                                .tint(audio.active == entry.id ? TransToolsTheme.accent : .secondary)
+                                .tint(audio.active == entry.id ? TransToolsTheme.accent : .glassSecondary)
                                 .accessibilityLabel("Nghe Chú âm \(entry.symbol)")
                         }
                     }
@@ -50,7 +51,7 @@ struct OfflineZhuyinReferenceView: View {
                     Link("Bộ Giáo dục Đài Loan · 2017 · CC BY 4.0 ↗", destination: source)
                 }.font(.caption)
                 Text("Giữ nguyên audio và tốc độ gốc. Đã đối chiếu ký hiệu với trang nguồn; chưa có lượt nghe duyệt độc lập bởi giáo viên.")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.caption).foregroundStyle(.glassSecondary)
                 if let error = audio.error { Text(error).font(.caption).foregroundStyle(.red) }
             }.padding(.top, 12)
         } label: { Label("Chú âm offline · 37 bản ghi · Đài Loan", systemImage: "waveform") }

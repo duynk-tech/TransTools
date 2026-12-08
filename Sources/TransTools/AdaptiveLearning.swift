@@ -1,3 +1,4 @@
+import SharedCore
 import SwiftUI
 import CryptoKit
 
@@ -139,7 +140,7 @@ final class AdaptiveLearningStore: ObservableObject {
             return
         }
         guard archive.lessons.count < 500 else { status = "Đã lưu 500 câu. Hãy luyện và ôn các câu hiện có trước."; return }
-        guard let ai = MenuBarManager.shared.voiceScriptAI else { status = "Cấu hình AI để tạo bài theo mục tiêu. Bài có sẵn vẫn dùng được không cần mạng."; return }
+        guard AIRouter.availability(for: .smart).model != nil else { status = "Cấu hình AI để tạo bài theo mục tiêu. Bài có sẵn vẫn dùng được không cần mạng."; return }
         let language = manager.selectedLanguage, goal = manager.selectedGoal, level = manager.selectedLevel
         let curated = manager.getScenarios().flatMap { scenario in scenario.dialogues.map {
             AdaptiveLesson.make(language: language.rawValue, goal: goal.rawValue, original: $0.original, meaning: $0.translation, context: scenario.title)
@@ -156,7 +157,7 @@ final class AdaptiveLearningStore: ObservableObject {
             Vary grammar and situations across the six examples; use the summary to adjust complexity, not to invent personal facts.
             Avoid names, personal facts and markdown. Return ONLY JSON: {"lessons":[{"original":"...","meaning":"...","context":"..."}]}.
             """
-            let text = try await AITransport.complete(prompt: prompt, provider: ai.provider, model: ai.model, key: ai.key, timeout: 30)
+            let text = try await AI.complete(prompt, task: .smart, timeout: 30)
             try Task.checkCancellation()
             guard let data = text.data(using: .utf8), data.count < 32_000 else { throw ModelManagerError.invalidArtifact }
             let response = try JSONDecoder().decode(Response.self, from: data)
@@ -189,24 +190,34 @@ struct AdaptiveLearningCard: View {
                     generationTask = Task { await store.generate(manager); load() }
                 }.buttonStyle(TransToolsActionButtonStyle()).disabled(store.generating)
             }
-            Text("\(manager.selectedGoal.title) · Ưu tiên câu cần ôn; tăng thử thách sau nhiều ngày làm tốt.").font(.caption).foregroundStyle(.secondary)
+            Text("\(manager.selectedGoal.title) · Ưu tiên câu cần ôn; tăng thử thách sau nhiều ngày làm tốt.").font(.caption).foregroundStyle(.glassSecondary)
             if let lesson {
                 if !store.archive.lessons.contains(where: { $0.id == lesson.id }) {
-                    Text("Câu có sẵn · Chủ yếu về công việc. Tạo bài bằng AI để luyện sát mục tiêu hơn.").font(.caption).foregroundStyle(.secondary)
+                    Text("Câu có sẵn · Chủ yếu về công việc. Tạo bài bằng AI để luyện sát mục tiêu hơn.").font(.caption).foregroundStyle(.glassSecondary)
                 }
                 Text(difficulty == 1 ? "Hiểu câu" : difficulty == 2 ? "Nghe và hiểu" : "Nhớ và viết lại").font(.subheadline.bold()).foregroundStyle(TransToolsTheme.accent)
-                if difficulty == 1 || revealed { Text(lesson.original).font(.title3).textSelection(.enabled) }
+                if difficulty == 1 || revealed { Text(lesson.original).font(.title3).textSelection(.enabled).frame(maxWidth: 760, alignment: .leading) }
                 Button("Nghe câu") { TTSService.shared.speak(text: lesson.original, language: AppLanguage(rawValue: lesson.language) ?? .english) }.buttonStyle(TransToolsActionButtonStyle())
                 if difficulty < 3 {
                     Text("Chọn nghĩa phù hợp:")
                     ForEach(choices, id: \.self) { choice in
-                        Button(choice) { grade(choice == lesson.meaning) }.buttonStyle(TransToolsActionButtonStyle()).disabled(feedback != nil)
+                        Button { grade(choice == lesson.meaning) } label: {
+                            Text(choice)
+                                .font(.system(size: 13, weight: .medium))
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(12)
+                                .background(TransToolsTheme.accent.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
+                                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(TransToolsTheme.accent.opacity(0.18)))
+                        }
+                        .buttonStyle(.plain).transToolsButtonCursor().disabled(feedback != nil)
+                        .frame(maxWidth: 760, alignment: .leading)
                     }
                 } else {
                     Text(lesson.meaning)
                     TextField("Viết lại câu đã nghe…", text: $answer).textFieldStyle(.roundedBorder)
                     Button("Kiểm tra câu mẫu") { grade(Self.normalized(answer) == Self.normalized(lesson.original)) }.buttonStyle(TransToolsActionButtonStyle()).disabled(feedback != nil || answer.trimmingCharacters(in: .whitespaces).isEmpty)
-                    Text("Bài này kiểm tra khả năng nhớ câu mẫu, không chấm mọi cách diễn đạt đúng khác.").font(.caption).foregroundStyle(.secondary)
+                    Text("Bài này kiểm tra khả năng nhớ câu mẫu, không chấm mọi cách diễn đạt đúng khác.").font(.caption).foregroundStyle(.glassSecondary)
                 }
                 if let feedback {
                     Text(feedback).foregroundStyle(TransToolsTheme.accent)
@@ -215,9 +226,9 @@ struct AdaptiveLearningCard: View {
                 } else {
                     Button("Xem gợi ý") { revealed = true }.buttonStyle(.plain)
                 }
-            } else { Text("Đã hoàn thành các câu đến lượt ôn. Bạn có thể ôn từ vựng hoặc tạo bài mới.").foregroundStyle(.secondary) }
-            if !store.status.isEmpty { Text(store.status).font(.caption).foregroundStyle(.secondary) }
-            Text("Không gửi bản thu hay nội dung Sổ tay khi tạo bài. AI nhận ngôn ngữ, trình độ, mục tiêu và thống kê luyện tập; không nhận các câu trong Sổ tay.").font(.caption).foregroundStyle(.secondary)
+            } else { Text("Đã hoàn thành các câu đến lượt ôn. Bạn có thể ôn từ vựng hoặc tạo bài mới.").foregroundStyle(.glassSecondary) }
+            if !store.status.isEmpty { Text(store.status).font(.caption).foregroundStyle(.glassSecondary) }
+            Text("Không gửi bản thu hay nội dung Sổ tay khi tạo bài. AI nhận ngôn ngữ, trình độ, mục tiêu và thống kê luyện tập; không nhận các câu trong Sổ tay.").font(.caption).foregroundStyle(.glassSecondary)
         }.padding(20).transToolsPanel()
         .onAppear { load() }
         .onChange(of: store.archive.lessons.count) { _, _ in if feedback == nil { load() } }
@@ -257,7 +268,7 @@ struct LearningApplicationCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Áp dụng vào tình huống thật").font(.headline)
-            Text("Luyện hội thoại theo mục tiêu hoặc ôn câu đã lưu trong Sổ tay.").foregroundStyle(.secondary)
+            Text("Luyện hội thoại theo mục tiêu hoặc ôn câu đã lưu trong Sổ tay.").foregroundStyle(.glassSecondary)
             HStack {
                 Button("Luyện hội thoại theo mục tiêu") {
                     let conversation = ConversationController.shared
@@ -270,7 +281,7 @@ struct LearningApplicationCard: View {
                 }.buttonStyle(TransToolsActionButtonStyle(prominent: true))
                 Button("Chọn câu từ Sổ tay") { showNotebook = true }.buttonStyle(TransToolsActionButtonStyle())
             }
-            Text("Hội thoại đang có được giữ nguyên. Bấm Bắt đầu trong màn hình hội thoại khi bạn sẵn sàng.").font(.caption).foregroundStyle(.secondary)
+            Text("Hội thoại đang có được giữ nguyên. Bấm Bắt đầu trong màn hình hội thoại khi bạn sẵn sàng.").font(.caption).foregroundStyle(.glassSecondary)
         }.padding(20).transToolsPanel()
         .sheet(isPresented: $showConversation) {
             VStack {
@@ -283,7 +294,8 @@ struct LearningApplicationCard: View {
             VStack(alignment: .leading, spacing: 16) {
                 HStack { Text("Học từ Sổ tay").font(.title2.bold()); Spacer(); Button("Xong") { showNotebook = false }.buttonStyle(TransToolsActionButtonStyle()) }
                 Text("Chọn bản ghi có tiếng gốc là \(manager.selectedLanguage.displayName) và bản dịch tiếng Việt. Chỉ thêm tối đa 20 câu ngắn, không gửi lên AI.")
-                Picker("Bản ghi", selection: $selectedSession) {
+                TransToolsPickerMenu(title: "Bản ghi", selection: $selectedSession,
+                                     current: model.sessions.first { $0.id == selectedSession }?.title ?? "Chọn bản ghi…", fill: true) {
                     Text("Chọn bản ghi…").tag(Optional<UUID>.none)
                     ForEach(model.sessions) { session in Text(session.title).tag(Optional(session.id)) }
                 }
@@ -297,7 +309,7 @@ struct LearningApplicationCard: View {
                     Toggle("Tiếng gốc là \(manager.selectedLanguage.displayName); tôi đã kiểm tra các câu và bản dịch", isOn: $confirmedLanguage).tint(TransToolsTheme.accent)
                     Button("Thêm vào bài học") { store.importNotebook(selected, manager: manager); showNotebook = false }.buttonStyle(TransToolsActionButtonStyle(prominent: true)).disabled(!confirmedLanguage || NotebookLearningPolicy.candidates(selected.captions, language: manager.selectedLanguage.rawValue).isEmpty)
                 }
-                Text("Bản ghi gốc được giữ nguyên. Câu dài, khác ngôn ngữ hoặc chưa dịch đủ sẽ được bỏ qua.").font(.caption).foregroundStyle(.secondary)
+                Text("Bản ghi gốc được giữ nguyên. Câu dài, khác ngôn ngữ hoặc chưa dịch đủ sẽ được bỏ qua.").font(.caption).foregroundStyle(.glassSecondary)
             }.padding(24).frame(width: 720)
                 .onChange(of: selectedSession) { _, _ in confirmedLanguage = false }
         }

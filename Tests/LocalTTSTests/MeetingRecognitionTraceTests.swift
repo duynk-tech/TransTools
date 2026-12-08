@@ -1,5 +1,6 @@
 import XCTest
 @testable import TransTools
+@testable import SharedCore
 
 final class MeetingRecognitionTraceTests: XCTestCase {
     private func event(_ phase: String) -> MeetingRecognitionTrace.Event {
