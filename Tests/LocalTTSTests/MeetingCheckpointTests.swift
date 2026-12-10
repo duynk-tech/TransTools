@@ -39,6 +39,17 @@ final class MeetingCheckpointTests: XCTestCase {
         XCTAssertNil(try MeetingCheckpointStore.load(from: url))
     }
 
+    func testOrphanJournalIsSetAsideSoANewMeetingCanSave() async throws {
+        let url = try temporaryURL()
+        let journal = url.appendingPathExtension("journal")
+        try Data("{\"stale\":true}\n".utf8).write(to: journal)
+        let fresh = session()
+        try await MeetingCheckpointStore().write(fresh, to: url)
+        XCTAssertEqual(try MeetingCheckpointStore.load(from: url), fresh)
+        let kept = try FileManager.default.contentsOfDirectory(atPath: url.deletingLastPathComponent().path)
+        XCTAssertTrue(kept.contains { $0.hasPrefix("checkpoint.json.journal.orphan-") }, "the orphan is kept, not deleted")
+    }
+
     func testAnotherMeetingCannotOverwriteUnrecoveredData() async throws {
         let url = try temporaryURL(), original = session()
         let store = MeetingCheckpointStore()

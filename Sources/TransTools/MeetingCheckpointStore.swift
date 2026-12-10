@@ -14,6 +14,10 @@ actor MeetingCheckpointStore {
 
     func write(_ snapshot: MeetingSession, to url: URL) throws {
         guard !snapshot.captions.isEmpty else { return }
+        // A journal whose base snapshot is gone can never be replayed (it holds only changed
+        // rows). Left in place it failed every write of every later meeting, so set it aside
+        // under another name, kept for inspection, and start this meeting's checkpoint afresh.
+        if lastWritten[url] == nil { try Self.setAsideOrphanJournal(for: url) }
         // A recovery from an earlier meeting must not be silently overwritten.
         let previous = try lastWritten[url] ?? Self.load(from: url)
         if let previous, previous.id != snapshot.id {
@@ -57,6 +61,20 @@ actor MeetingCheckpointStore {
             try SessionStore.write([snapshot], to: url)
         }
         lastWritten[url] = snapshot
+    }
+
+    /// Renames a journal that has no base snapshot (nor its backup) beside it to
+    /// `<name>.journal.orphan-<timestamp>`. Returns whether one was moved.
+    @discardableResult
+    nonisolated static func setAsideOrphanJournal(for url: URL) throws -> Bool {
+        let fm = FileManager.default
+        let journal = journalURL(url)
+        guard fm.fileExists(atPath: journal.path),
+              !fm.fileExists(atPath: url.path),
+              !fm.fileExists(atPath: url.appendingPathExtension("backup").path) else { return false }
+        let stamp = Int(Date().timeIntervalSince1970)
+        try fm.moveItem(at: journal, to: journal.appendingPathExtension("orphan-\(stamp)"))
+        return true
     }
 
     nonisolated static func load(from url: URL) throws -> MeetingSession? {
