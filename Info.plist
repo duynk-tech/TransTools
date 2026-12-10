@@ -8,7 +8,7 @@
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>CFBundleVersion</key><string>1</string>
-<key>CFBundleShortVersionString</key><string>1.4.7</string>
+<key>CFBundleShortVersionString</key><string>1.4.8</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSSpeechRecognitionUsageDescription</key><string>Nhận diện lời nói cho phụ đề, hội thoại và kiểm tra bản thu giọng cá nhân.</string>
 <key>NSRemindersFullAccessUsageDescription</key><string>Thêm từng việc cần làm bạn chọn từ biên bản cuộc họp vào Nhắc nhở.</string>

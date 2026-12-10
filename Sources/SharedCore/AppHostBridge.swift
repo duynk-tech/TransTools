@@ -50,7 +50,7 @@ public enum AppHostBridge {
         if let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String, !version.isEmpty {
             return "v\(version)"
         }
-        return "v1.4.7"
+        return "v1.4.8"
     }
 }
 
