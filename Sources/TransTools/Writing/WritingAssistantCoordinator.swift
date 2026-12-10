@@ -1,3 +1,4 @@
+import SharedCore
 import AppKit
 import SwiftUI
 
@@ -16,7 +17,7 @@ final class WritingCheckSession: ObservableObject, Identifiable {
     struct Progress: Equatable { var done: Int; var total: Int }
 
     /// "Sửa lỗi" (suggestion cards), "Viết lại" (tone and rewrite, User Story 3) or "Dịch".
-    enum Tab: Equatable, CaseIterable { case fix, rewrite, translate }
+    enum Tab: Equatable, CaseIterable { case fix, rewrite, translate, reply }
 
     struct Translation: Equatable {
         var text: String
@@ -64,6 +65,10 @@ final class WritingCheckSession: ObservableObject, Identifiable {
     /// which already ran); otherwise "Kiểm tra sâu hơn" is offered (FR-016).
     @Published var deeperCheckDone = false
     @Published var translation: TranslationState = .idle
+    /// "Trả lời": what the user wants to say, in any language, and the drafted reply.
+    @Published var replyIntent = ""
+    @Published var replyTone: ReplyTone = .friendly
+    @Published var reply: WritingReplyState = .idle
     /// The checks start only when the "Sửa lỗi" or "Viết lại" tab is shown, so a translation
     /// of read-only text sends nothing to the checkers.
     var checkStarted = false
@@ -98,6 +103,7 @@ final class WritingAssistantCoordinator {
     private var task: Task<Void, Never>?
     private var rewriteTask: Task<Void, Never>?
     private var translateTask: Task<Void, Never>?
+    private var replyTask: Task<Void, Never>?
     private let controller = WritingPopoverController()
 
     private init() {}
@@ -349,7 +355,9 @@ final class WritingAssistantCoordinator {
 
     func accept(_ id: Suggestion.ID) {
         guard let session else { return }
+        let accepted = session.set.pending.filter { $0.id == id }
         session.set.accept(id)
+        rememberMistakes(accepted)
         moveFocus(after: id, in: session)
     }
 
@@ -360,8 +368,20 @@ final class WritingAssistantCoordinator {
     }
 
     func acceptAll() {
+        let accepted = session?.set.pending ?? []
         session?.set.acceptAll()
         session?.focusedID = nil
+        rememberMistakes(accepted)
+    }
+
+    /// Counts the fixes; a mistake made often enough goes into the notebook for review.
+    private func rememberMistakes(_ accepted: [Suggestion]) {
+        for entry in WritingMistakeLog.shared.record(accepted) {
+            let vietnamese = entry.replacement.unicodeScalars.contains { $0.value > 0x7F }
+            VocabularyManager.shared.add(word: entry.replacement, meaning: entry.notebookMeaning,
+                                         sourceApp: "Lỗi hay gặp", language: vietnamese ? "vi" : "en")
+            AppHostBridge.notify("Đã thêm “\(entry.replacement)” vào Sổ tay: bạn đã sửa lỗi này \(entry.count) lần.", isError: false)
+        }
     }
 
     func focus(_ id: Suggestion.ID?) { session?.focusedID = id }
@@ -391,6 +411,7 @@ final class WritingAssistantCoordinator {
         switch tab {
         case .fix, .rewrite: startChecking(session)
         case .translate: if session.translation == .idle { translate() }
+        case .reply: break
         }
     }
 
@@ -423,6 +444,7 @@ final class WritingAssistantCoordinator {
                 let phoneticText = await phonetic
                 guard !Task.isCancelled, let self, let session, self.session === session else { return }
                 session.translation = .ready(.init(text: translated, phonetic: phoneticText, source: source, target: target))
+                TranslationHistory.shared.record(source: text, translation: translated, from: source, to: target, origin: .selection)
                 let manager = GlobalHotkeyManager.shared
                 manager.lastCapturedWord = text
                 manager.lastCapturedMeaning = translated
@@ -456,6 +478,46 @@ final class WritingAssistantCoordinator {
     func useTranslation() {
         guard let session, session.canReplace, case .ready(let result) = session.translation else { return }
         putBack(result.text, in: session)
+    }
+
+    // MARK: Reply
+
+    /// Drafts a reply to the selected message in its own language from the user's intent.
+    func composeReply() {
+        guard let session else { return }
+        let message = session.selection.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard AIRouter.isAnyModelReady else {
+            session.reply = .failed("Cần bật Apple Intelligence hoặc kết nối AI trong Cài đặt → AI & Kết nối.")
+            return
+        }
+        let preferred = MeetingModel.shared?.targetLanguage ?? .vietnamese
+        let language = GlobalHotkeyManager.detectSourceAndTarget(for: message, preferredTarget: preferred).source
+        let prompt = WritingReply.prompt(message: message, intent: session.replyIntent, tone: session.replyTone,
+                                         language: language)
+        replyTask?.cancel()
+        session.reply = .loading
+        replyTask = Task { [weak self, weak session] in
+            do {
+                let raw = try await AITranslator.executePrompt(prompt, task: .quick, system: WritingReply.system,
+                                                               temperature: 0.5, maxTokens: 1_024, timeout: 30)
+                guard !Task.isCancelled, let self, let session, self.session === session else { return }
+                if let draft = WritingReply.parse(raw) {
+                    session.reply = .ready(draft)
+                } else {
+                    session.reply = .failed("AI trả lời không đúng dạng. Bấm Soạn lại để thử lại.")
+                }
+            } catch {
+                guard !Task.isCancelled, let session else { return }
+                session.reply = .failed("Chưa soạn được: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    func copyReply() {
+        guard let session, case .ready(let draft) = session.reply else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(draft.text, forType: .string)
+        PanelAnnouncer.announce("Đã chép câu trả lời")
     }
 
     func copyTranslation() {
@@ -549,6 +611,8 @@ final class WritingAssistantCoordinator {
         rewriteTask = nil
         translateTask?.cancel()
         translateTask = nil
+        replyTask?.cancel()
+        replyTask = nil
         session?.state = .dismissed
         session = nil
         controller.close()

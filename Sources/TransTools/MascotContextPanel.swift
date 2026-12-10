@@ -218,6 +218,12 @@ struct MascotContextPanel: View {
             actionRow("Kiểm tra bài viết", icon: "pencil.and.scribble", colors: [.green, .mint], shortcut: "⌥G") {
                 Task { await WritingAssistantCoordinator.shared.trigger() }
             }
+            actionRow("Lịch sử dịch", icon: "clock.arrow.circlepath", colors: [.indigo, .purple], shortcut: nil) {
+                CommandPaletteController.shared.open()
+            }
+            actionRow("Ôn một từ ngay", icon: "graduationcap.fill", colors: [.orange, .pink], shortcut: nil) {
+                MascotWordQuizController.shared.show()
+            }
             actionRow("Sổ từ vựng & Flashcards", icon: "book.closed.fill", colors: [.orange, .yellow], shortcut: nil) {
                 model.selectedNotebookTab = 1
                 PanelRouter.open(.tool(.notebook, expanded: true), from: .mascot)

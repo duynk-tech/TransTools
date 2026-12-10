@@ -1101,6 +1101,7 @@ enum AppPermissionType {
         guard !busy, !running else { return }
         if source.isEmpty { source = "system" }
         mascotQuickSubtitle.connect(self)
+        MascotWordQuizController.shared.connect(self)
         mascotQuickSubtitle.showCompact()
         await start()
         guard running else {
@@ -1471,6 +1472,7 @@ enum AppPermissionType {
 
     func toggleOverlay() {
         mascotQuickSubtitle.connect(self)
+        MascotWordQuizController.shared.connect(self)
         if mascotQuickSubtitle.isVisible {
             mascotQuickSubtitle.hideCompact()
         } else {
@@ -2003,6 +2005,7 @@ enum AppPermissionType {
             return
         }
         mascotQuickSubtitle.connect(self)
+        MascotWordQuizController.shared.connect(self)
         let convenient = convenientMascotRect()
 
         if let mascotWindow {
@@ -4387,6 +4390,7 @@ struct FloatingMascotView: View {
     @State private var spinStartTime: Date? = nil
     @State private var renderingVisible = true
     @State private var showContextPanel = false
+    @State private var dropTargeted = false
     @State private var mascotBounds: CGRect = .zero
     @State private var contextAnchor: CGRect = .zero
     @State private var contextEdge: Edge = .trailing
@@ -5075,6 +5079,10 @@ struct FloatingMascotView: View {
             model.isMascotQuickMenuPresented = false
             openContextPanel()
         })
+        // Drop an image, PDF or text file on the mascot to read and translate it.
+        .modifier(MascotDropModifier(isTargeted: $dropTargeted))
+        .scaleEffect(dropTargeted ? 1.08 : 1, anchor: .bottom)
+        .animation(.spring(response: 0.3, dampingFraction: 0.6), value: dropTargeted)
         .help("\(MascotIdentity.name): \(conversation.active ? "Đang trò chuyện AI với bạn" : (model.running ? "Đang ghi chép cuộc họp" : "Sẵn sàng hỗ trợ bạn"))")
     }
 }

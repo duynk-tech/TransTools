@@ -181,13 +181,14 @@ final class WritingSelectionButton {
 /// the popover header always agree.
 struct WritingIcon: View {
     enum Kind {
-        case fix, rewrite, translate, auto
+        case fix, rewrite, translate, reply, auto
 
         var symbol: String {
             switch self {
             case .fix: return "pencil.and.scribble"
             case .rewrite: return "wand.and.stars"
             case .translate: return "character.bubble.fill"
+            case .reply: return "arrowshape.turn.up.left.fill"
             case .auto: return "sparkles"
             }
         }
@@ -197,6 +198,7 @@ struct WritingIcon: View {
             case .fix: return .learning
             case .rewrite: return .reader
             case .translate: return .translate
+            case .reply: return .chat
             case .auto: return .brand
             }
         }

@@ -11,6 +11,7 @@ enum CommandPaletteCategory: String, CaseIterable, Sendable {
     case utilities = "Tiện ích"
     case studio = "Media Studio"
     case system = "Hệ thống"
+    case history = "Lịch sử dịch"
 }
 
 struct CommandPaletteAction: Identifiable, Equatable, Sendable {
@@ -273,6 +274,15 @@ final class CommandPaletteController: ObservableObject {
 
     func perform(actionID: String, model: MeetingModel) {
         close()
+        if actionID.hasPrefix("history."),
+           let id = UUID(uuidString: String(actionID.dropFirst("history.".count))),
+           let item = TranslationHistory.shared.items.first(where: { $0.id == id }) {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(item.translation, forType: .string)
+            PanelAnnouncer.announce("Đã chép bản dịch")
+            AppHostBridge.notify("Đã chép: \(item.translation.prefix(40))", isError: false)
+            return
+        }
         switch actionID {
         case "ocr.screen":
             ScreenOCRService.shared.triggerScreenOCRTranslation()
@@ -319,6 +329,7 @@ final class CommandPaletteController: ObservableObject {
 struct CommandPaletteView: View {
     @ObservedObject var model: MeetingModel
     @ObservedObject var controller: CommandPaletteController
+    @ObservedObject private var history = TranslationHistory.shared
 
     @State private var query: String = ""
     @State private var selectedIndex: Int = 0
@@ -333,7 +344,24 @@ struct CommandPaletteView: View {
     }
 
     private var filteredActions: [CommandPaletteAction] {
-        CommandPaletteMatcher.filter(actions: allActions, query: query)
+        CommandPaletteMatcher.filter(actions: allActions, query: query) + historyActions
+    }
+
+    /// Past translations matching the query (the newest few while it is empty); choosing one
+    /// copies its translation.
+    private var historyActions: [CommandPaletteAction] {
+        let query = self.query.trimmingCharacters(in: .whitespaces)
+        let matches = TranslationHistory.search(history.items, query: query, limit: query.isEmpty ? 4 : 8)
+        return matches.map { item in
+            CommandPaletteAction(
+                id: "history.\(item.id.uuidString)",
+                title: item.translation.replacingOccurrences(of: "\n", with: " "),
+                subtitle: "\(item.origin.title) · \(item.source.replacingOccurrences(of: "\n", with: " "))",
+                category: .history,
+                icon: item.origin.symbol,
+                shortcut: nil,
+                keywords: [])
+        }
     }
 
     var body: some View {

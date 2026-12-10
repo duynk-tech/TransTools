@@ -137,6 +137,9 @@ enum SubtitleQuickFailure {
                 }
                 let entry = Entry(mode: selectedMode, input: input, output: output, meaning: meaning, language: language)
                 self.record(entry)
+                if selectedMode == .translate {
+                    TranslationHistory.shared.record(source: input, translation: output, from: source, to: target, origin: .quick)
+                }
                 self.clearDraftIfUnchanged(since: input)
                 self.status = selectedMode == .ask ? "Dựa trên nội dung gần đây của cuộc họp." : ""
             } catch {

@@ -87,6 +87,8 @@ enum SettingsSection: Int, CaseIterable, Identifiable {
 struct SettingsDashboardView: View {
     @ObservedObject var model: MeetingModel
     @AppStorage(SnowfallOverlay.settingKey) private var snowfallEnabled = false
+    @AppStorage(MascotWordQuizRules.enabledKey) private var wordQuizEnabled = true
+    @AppStorage(MascotWordQuizRules.minutesKey) private var wordQuizMinutes = MascotWordQuizRules.defaultMinutes
     @AppStorage(MascotMenuStyle.defaultsKey) private var mascotMenuStyle = MascotMenuStyle.ring.rawValue
     private var activeSection: SettingsSection { SettingsSection(rawValue: model.activeSettingsSection) ?? .translation }
     @State private var hotkeyRevision = 0
@@ -355,6 +357,25 @@ struct SettingsDashboardView: View {
                     }
                 }
                 .padding(12)
+            }
+
+            SettingsGroup("Ôn từ cùng \(MascotIdentity.name)",
+                          footer: "Lúc rảnh, \(MascotIdentity.name) hỏi một từ trong Sổ tay ngay trên đầu. Không hỏi khi đang họp hay đang mở menu.") {
+                SettingsRow("Hỏi nhanh từ trong Sổ tay",
+                            subtitle: "Câu trả lời được tính vào lịch ôn tập và chuỗi ngày học.",
+                            icon: "graduationcap.fill", iconColor: .orange) {
+                    TransToolsPickerMenu(title: "Ôn từ", selection: Binding(
+                                            get: { wordQuizEnabled ? wordQuizMinutes : 0 },
+                                            set: { minutes in
+                                                wordQuizEnabled = minutes > 0
+                                                if minutes > 0 { wordQuizMinutes = minutes }
+                                            }),
+                                         current: wordQuizEnabled ? "Mỗi \(wordQuizMinutes) phút" : "Tắt",
+                                         size: .compact) {
+                        ForEach(MascotWordQuizRules.intervals, id: \.self) { Text("Mỗi \($0) phút").tag($0) }
+                        Text("Tắt").tag(0)
+                    }
+                }
             }
 
             SettingsGroup("Trợ lý sức khỏe công thái học (Pomodoro)",

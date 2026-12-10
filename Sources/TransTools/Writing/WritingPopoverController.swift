@@ -308,7 +308,21 @@ final class WritingPopoverController {
     private func handleKey(_ event: NSEvent) -> Bool {
         guard let coordinator, let session else { return false }
         let command = event.modifierFlags.contains(.command)
+        if session.tab == .reply {
+            // Typing goes to the intent field; only these keys are taken.
+            if command, event.keyCode == 18 { coordinator.selectTab(.fix); return true }
+            if command, event.keyCode == 19 { coordinator.selectTab(.rewrite); return true }
+            if command, event.keyCode == 20 { coordinator.selectTab(.translate); return true }
+            if command, event.keyCode == 36 || event.keyCode == 76 {
+                if case .ready = session.reply, !event.modifierFlags.contains(.shift) { coordinator.copyReply() }
+                else { coordinator.composeReply() }
+                return true
+            }
+            if event.keyCode == 53 { coordinator.dismiss(); return true }
+            return false
+        }
         if event.keyCode == 48 { coordinator.toggleTab(); return true }   // Tab
+        if command, event.keyCode == 21 { coordinator.selectTab(.reply); return true }     // ⌘4
         if command, event.keyCode == 18 { coordinator.selectTab(.fix); return true }       // ⌘1
         if command, event.keyCode == 19 { coordinator.selectTab(.rewrite); return true }   // ⌘2
         if command, event.keyCode == 20 { coordinator.selectTab(.translate); return true } // ⌘3

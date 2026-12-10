@@ -35,7 +35,7 @@ struct WritingPopoverView: View {
         VStack(alignment: .leading, spacing: 0) {
             header
             tabBar
-            if session.tab != .translate, session.modeLabel != nil || session.tone != nil { chips }
+            if session.tab != .translate, session.tab != .reply, session.modeLabel != nil || session.tone != nil { chips }
             switch session.tab {
             case .fix:
                 if let notice = session.notice { noticeRow(notice) }
@@ -46,6 +46,8 @@ struct WritingPopoverView: View {
                 rewriteContent
             case .translate:
                 translateContent
+            case .reply:
+                replyContent
             }
         }
         .padding(.bottom, 4)
@@ -55,6 +57,7 @@ struct WritingPopoverView: View {
         .animation(TransToolsMotion.snappy, value: session.tab)
         .animation(TransToolsMotion.snappy, value: session.rewrite)
         .animation(TransToolsMotion.snappy, value: session.translation)
+        .animation(TransToolsMotion.snappy, value: session.reply)
     }
 
     static let translateBlue = Color(red: 0.16, green: 0.45, blue: 0.86)
@@ -64,6 +67,7 @@ struct WritingPopoverView: View {
         case .fix: return .fix
         case .rewrite: return .rewrite
         case .translate: return .translate
+        case .reply: return .reply
         }
     }
 
@@ -72,6 +76,7 @@ struct WritingPopoverView: View {
         case .fix: return "Sửa ngữ pháp và chính tả"
         case .rewrite: return "Viết lại và giọng văn"
         case .translate: return "Dịch nhanh"
+        case .reply: return "Soạn trả lời"
         }
     }
 
@@ -116,6 +121,7 @@ struct WritingPopoverView: View {
                 tabButton("Sửa lỗi", tab: .fix, count: session.set.pendingCount)
                 tabButton("Viết lại", tab: .rewrite, count: 0)
                 tabButton("Dịch", tab: .translate, count: 0)
+                tabButton("Trả lời", tab: .reply, count: 0)
                 Spacer()
             }
             .padding(.horizontal, 16)
@@ -148,7 +154,8 @@ struct WritingPopoverView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help(tab == .fix ? "Sửa lỗi (⌘1)" : tab == .rewrite ? "Viết lại theo giọng văn (⌘2)" : "Dịch đoạn đang chọn (⌘3)")
+        .help(tab == .fix ? "Sửa lỗi (⌘1)" : tab == .rewrite ? "Viết lại theo giọng văn (⌘2)"
+              : tab == .translate ? "Dịch đoạn đang chọn (⌘3)" : "Soạn câu trả lời cho tin nhắn này (⌘4)")
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
@@ -336,6 +343,14 @@ struct WritingPopoverView: View {
                         .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
+                }
+
+                let repeats = WritingMistakeLog.shared.count(for: suggestion)
+                if repeats > 0 {
+                    Label("Bạn đã sửa lỗi này \(repeats) lần", systemImage: "arrow.counterclockwise")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.orange)
+                        .help("Lặp lại \(WritingMistakeLog.notebookThreshold) lần thì lỗi được thêm vào Sổ tay để ôn.")
                 }
 
                 HStack(spacing: 4) {
@@ -956,5 +971,113 @@ private struct RewritePlaceholder: View {
         .onAppear {
             withAnimation(.easeInOut(duration: 0.8).repeatForever(autoreverses: true)) { dim = true }
         }
+    }
+}
+
+// MARK: - Reply
+
+private extension WritingPopoverView {
+    static let replyPink = Color(red: 0.78, green: 0.29, blue: 0.68)
+
+    var replyContent: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            // The message being answered.
+            HStack(alignment: .top, spacing: 8) {
+                RoundedRectangle(cornerRadius: 1.5).fill(Self.replyPink.opacity(0.5)).frame(width: 3)
+                Text(session.selection.text)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(3)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+
+            TextField("Ý bạn muốn trả lời (tiếng Việt cũng được), ví dụ: đồng ý, thứ Sáu gửi bản cuối",
+                      text: $session.replyIntent, axis: .vertical)
+                .textFieldStyle(.plain)
+                .font(.system(size: 13))
+                .lineLimit(2...4)
+                .padding(.horizontal, 10).padding(.vertical, 8)
+                .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Color.primary.opacity(0.05)))
+                .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Color.primary.opacity(0.08)))
+                .onSubmit { coordinator.composeReply() }
+
+            HStack(spacing: 6) {
+                ForEach(ReplyTone.allCases) { tone in
+                    let selected = session.replyTone == tone
+                    Button { session.replyTone = tone } label: {
+                        Text(tone.title)
+                            .font(.system(size: 11.5, weight: selected ? .semibold : .regular))
+                            .foregroundStyle(selected ? Color.white : Color.primary.opacity(0.75))
+                            .padding(.horizontal, 10).frame(height: 24)
+                            .background(Capsule().fill(selected ? Self.replyPink : Color.primary.opacity(0.06)))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                }
+                Spacer()
+                Button { coordinator.composeReply() } label: {
+                    Label(replyButtonTitle, systemImage: "sparkles")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12).frame(height: 26)
+                        .background(Capsule().fill(Self.replyPink))
+                }
+                .buttonStyle(.plain)
+                .disabled(session.reply == .loading)
+                .help("Soạn câu trả lời (⌘Return)")
+            }
+
+            switch session.reply {
+            case .idle:
+                EmptyView()
+            case .loading:
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("Đang soạn…").font(.system(size: 12)).foregroundStyle(.secondary)
+                }
+            case .failed(let message):
+                Text(message).font(.system(size: 12)).foregroundStyle(.orange)
+            case .ready(let draft):
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(draft.text)
+                        .font(.system(size: 13.5))
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if !draft.meaning.isEmpty, draft.meaning != draft.text {
+                        Text(draft.meaning)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    HStack(spacing: 8) {
+                        Button { coordinator.copyReply() } label: {
+                            Label("Sao chép", systemImage: "doc.on.doc")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 12).frame(height: 26)
+                                .background(Capsule().fill(TransToolsTheme.accent))
+                        }
+                        .buttonStyle(.plain)
+                        .help("Sao chép câu trả lời (⌘Return)")
+                        Button { VocabularyManager.shared.speak(draft.text) } label: {
+                            Image(systemName: "speaker.wave.2.fill").font(.system(size: 12))
+                        }
+                        .buttonStyle(.plain).foregroundStyle(.secondary)
+                        .accessibilityLabel("Đọc to")
+                    }
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Self.replyPink.opacity(0.07)))
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.bottom, 12)
+    }
+
+    var replyButtonTitle: String {
+        if case .ready = session.reply { return "Soạn lại" }
+        return "Soạn trả lời"
     }
 }

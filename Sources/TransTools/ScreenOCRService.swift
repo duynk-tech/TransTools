@@ -567,6 +567,7 @@ final class ScreenOCRService: ObservableObject {
 
         if !translated.isEmpty {
             lastTranslatedText = translated
+            TranslationHistory.shared.record(source: text, translation: translated, from: source, to: target, origin: .ocr)
             copyToClipboard(translated)
             autoCopiedToClipboard = true
             AppHostBridge.notify("Đã dịch OCR (\(target.shortName)): \(translated.prefix(35))...", isError: false)
