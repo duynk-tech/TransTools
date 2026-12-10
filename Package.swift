@@ -58,7 +58,7 @@ let package = Package(
             name: "LocalTTSTests",
             dependencies: ["TransTools", "LocalSpeechBackend", "SharedCore"],
             path: "Tests/LocalTTSTests",
-            exclude: ["vieneu-sdk-golden.json", "personal-voice-fbank.bin"]
+            exclude: ["vieneu-sdk-golden.json", "personal-voice-fbank.bin", "Fixtures/writing-samples.json"]
         ),
         .testTarget(
             name: "MacToolsTests",

@@ -53,6 +53,58 @@ public enum PopupPlacementResolver {
                           width: size.width, height: size.height), in: visible)
     }
 
+    /// Which side of a popover its arrow is drawn on (the side facing the anchor).
+    public enum ArrowEdge: Equatable, Sendable { case top, bottom, leading, trailing }
+
+    public struct AnchoredPlacement: Equatable, Sendable {
+        public let frame: CGRect
+        public let arrowEdge: ArrowEdge
+        /// Distance of the arrow tip from the popover's minX (top/bottom) or minY (leading/trailing).
+        public let arrowOffset: CGFloat
+    }
+
+    /// Places a popover with an arrow next to `anchor` (for example selected text in another app).
+    /// Tries below, above, right, then left; the first side with room wins, so the popover stays
+    /// fully inside `visible` and never covers the anchor. When no side has room, the side with
+    /// the most space is used and the frame is clamped onto the screen.
+    public static func anchored(to anchor: CGRect, size: CGSize, in visible: CGRect,
+                                gap: CGFloat = 8, margin: CGFloat = 8) -> AnchoredPlacement {
+        let area = visible.insetBy(dx: margin, dy: margin)
+        let size = CGSize(width: min(size.width, max(1, area.width)), height: min(size.height, max(1, area.height)))
+        func clampX(_ x: CGFloat) -> CGFloat { min(max(x, area.minX), area.maxX - size.width) }
+        func clampY(_ y: CGFloat) -> CGFloat { min(max(y, area.minY), area.maxY - size.height) }
+
+        let below = CGRect(x: clampX(anchor.midX - size.width / 2), y: anchor.minY - gap - size.height,
+                           width: size.width, height: size.height)
+        let above = CGRect(x: clampX(anchor.midX - size.width / 2), y: anchor.maxY + gap,
+                           width: size.width, height: size.height)
+        let right = CGRect(x: anchor.maxX + gap, y: clampY(anchor.midY - size.height / 2),
+                           width: size.width, height: size.height)
+        let left = CGRect(x: anchor.minX - gap - size.width, y: clampY(anchor.midY - size.height / 2),
+                          width: size.width, height: size.height)
+        let options: [(CGRect, ArrowEdge, CGFloat)] = [
+            (below, .top, anchor.minY - area.minY),
+            (above, .bottom, area.maxY - anchor.maxY),
+            (right, .leading, area.maxX - anchor.maxX),
+            (left, .trailing, anchor.minX - area.minX),
+        ]
+        let fitting = options.first { area.contains($0.0) }
+        let (raw, edge, _) = fitting ?? options.max { $0.2 < $1.2 }!
+        let frame = fitting == nil
+            ? CGRect(x: clampX(raw.minX), y: clampY(raw.minY), width: size.width, height: size.height)
+            : raw
+
+        let inset: CGFloat = 16
+        let offset: CGFloat
+        switch edge {
+        case .top, .bottom:
+            offset = min(max(anchor.midX - frame.minX, inset), frame.width - inset)
+        case .leading, .trailing:
+            offset = min(max(anchor.midY - frame.minY, inset), frame.height - inset)
+        }
+        return AnchoredPlacement(frame: frame, arrowEdge: edge, arrowOffset: offset)
+    }
+
     public static func avoiding(_ proposed: CGRect, in visible: CGRect, obstacles: [CGRect]) -> CGRect {
         let initial = fit(proposed, in: visible)
         guard obstacles.contains(where: { $0.intersects(initial) }) else { return initial }

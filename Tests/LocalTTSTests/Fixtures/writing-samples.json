@@ -1,0 +1,689 @@
+{
+ "version": 1,
+ "mistakes": [
+  {
+   "text": "She don't knows the answer.",
+   "expected": [
+    {
+     "original": "don't knows",
+     "replacement": "doesn't know",
+     "kind": "grammar"
+    }
+   ]
+  },
+  {
+   "text": "He go to the office every day.",
+   "expected": [
+    {
+     "original": "go",
+     "replacement": "goes",
+     "kind": "grammar"
+    }
+   ]
+  },
+  {
+   "text": "I has finished the report.",
+   "expected": [
+    {
+     "original": "has",
+     "replacement": "have",
+     "kind": "grammar"
+    }
+   ]
+  },
+  {
+   "text": "They was in the meeting yesterday.",
+   "expected": [
+    {
+     "original": "was",
+     "replacement": "were",
+     "kind": "grammar"
+    }
+   ]
+  },
+  {
+   "text": "I am agree with your proposal.",
+   "expected": [
+    {
+     "original": "am agree",
+     "replacement": "agree",
+     "kind": "grammar"
+    }
+   ]
+  },
+  {
+   "text": "I have worked here since three years.",
+   "expected": [
+    {
+     "original": "since",
+     "replacement": "for",
+     "kind": "grammar"
+    }
+   ]
+  },
+  {
+   "text": "Yesterday I go to the client site.",
+   "expected": [
+    {
+     "original": "go",
+     "replacement": "went",
+     "kind": "grammar"
+    }
+   ]
+  },
+  {
+   "text": "We discussed about the new feature.",
+   "expected": [
+    {
+     "original": "discussed about",
+     "replacement": "discussed",
+     "kind": "grammar"
+    }
+   ]
+  },
+  {
+   "text": "Please explain me how it works.",
+   "expected": [
+    {
+     "original": "explain me",
+     "replacement": "explain to me",
+     "kind": "grammar"
+    }
+   ]
+  },
+  {
+   "text": "I very like this design.",
+   "expected": [
+    {
+     "original": "very like",
+     "replacement": "really like",
+     "kind": "wordChoice"
+    }
+   ]
+  },
+  {
+   "text": "Can you give me an information about the bug?",
+   "expected": [
+    {
+     "original": "an information",
+     "replacement": "some information",
+     "kind": "grammar"
+    }
+   ]
+  },
+  {
+   "text": "We need more feedbacks from users.",
+   "expected": [
+    {
+     "original": "feedbacks",
+     "replacement": "feedback",
+     "kind": "grammar"
+    }
+   ]
+  },
+  {
+   "text": "I will send you the datas tomorrow.",
+   "expected": [
+    {
+     "original": "datas",
+     "replacement": "data",
+     "kind": "grammar"
+    }
+   ]
+  },
+  {
+   "text": "The meeting will be hold on Monday.",
+   "expected": [
+    {
+     "original": "hold",
+     "replacement": "held",
+     "kind": "grammar"
+    }
+   ]
+  },
+  {
+   "text": "He suggested me to use the new API.",
+   "expected": [
+    {
+     "original": "suggested me to use",
+     "replacement": "suggested that I use",
+     "kind": "grammar"
+    }
+   ]
+  },
+  {
+   "text": "I look forward to hear from you.",
+   "expected": [
+    {
+     "original": "hear",
+     "replacement": "hearing",
+     "kind": "grammar"
+    }
+   ]
+  },
+  {
+   "text": "Its a good idea to test first.",
+   "expected": [
+    {
+     "original": "Its",
+     "replacement": "It's",
+     "kind": "grammar"
+    }
+   ]
+  },
+  {
+   "text": "Their going to deploy tonight.",
+   "expected": [
+    {
+     "original": "Their",
+     "replacement": "They're",
+     "kind": "grammar"
+    }
+   ]
+  },
+  {
+   "text": "The server is to slow today.",
+   "expected": [
+    {
+     "original": "to",
+     "replacement": "too",
+     "kind": "grammar"
+    }
+   ]
+  },
+  {
+   "text": "Please check you email.",
+   "expected": [
+    {
+     "original": "you",
+     "replacement": "your",
+     "kind": "grammar"
+    }
+   ]
+  },
+  {
+   "text": "I recieved your message.",
+   "expected": [
+    {
+     "original": "recieved",
+     "replacement": "received",
+     "kind": "spelling"
+    }
+   ]
+  },
+  {
+   "text": "The enviroment is ready for testing.",
+   "expected": [
+    {
+     "original": "enviroment",
+     "replacement": "environment",
+     "kind": "spelling"
+    }
+   ]
+  },
+  {
+   "text": "We will definately finish on time.",
+   "expected": [
+    {
+     "original": "definately",
+     "replacement": "definitely",
+     "kind": "spelling"
+    }
+   ]
+  },
+  {
+   "text": "This is a seperate issue.",
+   "expected": [
+    {
+     "original": "seperate",
+     "replacement": "separate",
+     "kind": "spelling"
+    }
+   ]
+  },
+  {
+   "text": "The meeting is tomorow at nine.",
+   "expected": [
+    {
+     "original": "tomorow",
+     "replacement": "tomorrow",
+     "kind": "spelling"
+    }
+   ]
+  },
+  {
+   "text": "Let me know if you have any quesions.",
+   "expected": [
+    {
+     "original": "quesions",
+     "replacement": "questions",
+     "kind": "spelling"
+    }
+   ]
+  },
+  {
+   "text": "The deployement failed again.",
+   "expected": [
+    {
+     "original": "deployement",
+     "replacement": "deployment",
+     "kind": "spelling"
+    }
+   ]
+  },
+  {
+   "text": "I will adress this comment later.",
+   "expected": [
+    {
+     "original": "adress",
+     "replacement": "address",
+     "kind": "spelling"
+    }
+   ]
+  },
+  {
+   "text": "This feature is very usefull.",
+   "expected": [
+    {
+     "original": "usefull",
+     "replacement": "useful",
+     "kind": "spelling"
+    }
+   ]
+  },
+  {
+   "text": "We should acommodate more users.",
+   "expected": [
+    {
+     "original": "acommodate",
+     "replacement": "accommodate",
+     "kind": "spelling"
+    }
+   ]
+  },
+  {
+   "text": "There is many bugs in this module.",
+   "expected": [
+    {
+     "original": "is",
+     "replacement": "are",
+     "kind": "grammar"
+    }
+   ]
+  },
+  {
+   "text": "Everyone have to join the call.",
+   "expected": [
+    {
+     "original": "have",
+     "replacement": "has",
+     "kind": "grammar"
+    }
+   ]
+  },
+  {
+   "text": "I didn't saw the error message.",
+   "expected": [
+    {
+     "original": "saw",
+     "replacement": "see",
+     "kind": "grammar"
+    }
+   ]
+  },
+  {
+   "text": "Did you finished the task?",
+   "expected": [
+    {
+     "original": "finished",
+     "replacement": "finish",
+     "kind": "grammar"
+    }
+   ]
+  },
+  {
+   "text": "He can speaks English well.",
+   "expected": [
+    {
+     "original": "speaks",
+     "replacement": "speak",
+     "kind": "grammar"
+    }
+   ]
+  },
+  {
+   "text": "I am working here for two years.",
+   "expected": [
+    {
+     "original": "am working",
+     "replacement": "have been working",
+     "kind": "grammar"
+    }
+   ]
+  },
+  {
+   "text": "The code was wrote by our team.",
+   "expected": [
+    {
+     "original": "wrote",
+     "replacement": "written",
+     "kind": "grammar"
+    }
+   ]
+  },
+  {
+   "text": "I want to discuss with you this problem.",
+   "expected": [
+    {
+     "original": "discuss with you this problem",
+     "replacement": "discuss this problem with you",
+     "kind": "wordChoice"
+    }
+   ]
+  },
+  {
+   "text": "She is more better at testing than me.",
+   "expected": [
+    {
+     "original": "more better",
+     "replacement": "better",
+     "kind": "grammar"
+    }
+   ]
+  },
+  {
+   "text": "This is the most fastest solution.",
+   "expected": [
+    {
+     "original": "most fastest",
+     "replacement": "fastest",
+     "kind": "grammar"
+    }
+   ]
+  },
+  {
+   "text": "I need to make a research on this topic.",
+   "expected": [
+    {
+     "original": "make a research",
+     "replacement": "do some research",
+     "kind": "wordChoice"
+    }
+   ]
+  },
+  {
+   "text": "We will reply you as soon as possible.",
+   "expected": [
+    {
+     "original": "reply you",
+     "replacement": "reply to you",
+     "kind": "grammar"
+    }
+   ]
+  },
+  {
+   "text": "Please wait me five minutes.",
+   "expected": [
+    {
+     "original": "wait me",
+     "replacement": "wait for me",
+     "kind": "grammar"
+    }
+   ]
+  },
+  {
+   "text": "I have a good news for the team.",
+   "expected": [
+    {
+     "original": "a good news",
+     "replacement": "good news",
+     "kind": "grammar"
+    }
+   ]
+  },
+  {
+   "text": "The price of this plan is very cheap.",
+   "expected": [
+    {
+     "original": "price of this plan is very cheap",
+     "replacement": "this plan is very cheap",
+     "kind": "wordChoice"
+    }
+   ]
+  },
+  {
+   "text": "He married with a colleague last year.",
+   "expected": [
+    {
+     "original": "married with",
+     "replacement": "married",
+     "kind": "grammar"
+    }
+   ]
+  },
+  {
+   "text": "I'm interesting in this position.",
+   "expected": [
+    {
+     "original": "interesting",
+     "replacement": "interested",
+     "kind": "grammar"
+    }
+   ]
+  },
+  {
+   "text": "The app is very bored to use.",
+   "expected": [
+    {
+     "original": "bored",
+     "replacement": "boring",
+     "kind": "grammar"
+    }
+   ]
+  },
+  {
+   "text": "Although it was late but we finished the release.",
+   "expected": [
+    {
+     "original": "but ",
+     "replacement": "",
+     "kind": "grammar"
+    }
+   ]
+  },
+  {
+   "text": "Because the server was down so we postponed the demo.",
+   "expected": [
+    {
+     "original": "so ",
+     "replacement": "",
+     "kind": "grammar"
+    }
+   ]
+  }
+ ],
+ "correct": [
+  "She doesn't know the answer.",
+  "He goes to the office every day.",
+  "I have finished the report.",
+  "They were in the meeting yesterday.",
+  "I agree with your proposal.",
+  "I have worked here for three years.",
+  "Yesterday I went to the client site.",
+  "We discussed the new feature.",
+  "Please explain to me how it works.",
+  "I really like this design.",
+  "Can you give me some information about the bug?",
+  "We need more feedback from users.",
+  "I will send you the data tomorrow.",
+  "The meeting will be held on Monday.",
+  "I look forward to hearing from you.",
+  "It's a good idea to test first.",
+  "They're going to deploy tonight.",
+  "The server is too slow today.",
+  "Please check your email.",
+  "I received your message.",
+  "The environment is ready for testing.",
+  "We will definitely finish on time.",
+  "This is a separate issue.",
+  "The meeting is tomorrow at nine.",
+  "Let me know if you have any questions.",
+  "The deployment failed again.",
+  "I will address this comment later.",
+  "This feature is very useful.",
+  "There are many bugs in this module.",
+  "Everyone has to join the call.",
+  "I didn't see the error message.",
+  "Did you finish the task?",
+  "He can speak English well.",
+  "I have been working here for two years.",
+  "The code was written by our team.",
+  "She is better at testing than I am.",
+  "This is the fastest solution.",
+  "We will reply to you as soon as possible.",
+  "Please wait for me for five minutes.",
+  "I have good news for the team.",
+  "I'm interested in this position.",
+  "The app is boring to use.",
+  "Although it was late, we finished the release.",
+  "Because the server was down, we postponed the demo.",
+  "Thanks for the quick review.",
+  "Could you share the slides after the meeting?",
+  "The build passed on the second try.",
+  "Let's sync up on Friday afternoon.",
+  "I fixed the crash in the login screen.",
+  "Please let me know when you are free."
+ ],
+ "protected": [
+  {
+   "text": "Please review my pull request at https://github.com/acme/app/pull/42 today.",
+   "spans": [
+    "https://github.com/acme/app/pull/42"
+   ]
+  },
+  {
+   "text": "Email the logs to support@example.com before 5 PM.",
+   "spans": [
+    "support@example.com",
+    "5 PM"
+   ]
+  },
+  {
+   "text": "The function `fetchUserData()` returns nil on iOS 17.",
+   "spans": [
+    "`fetchUserData()`",
+    "17"
+   ]
+  },
+  {
+   "text": "Ask @minh.tran to approve the change.",
+   "spans": [
+    "@minh.tran"
+   ]
+  },
+  {
+   "text": "The latency dropped from 320ms to 85ms after the fix.",
+   "spans": [
+    "320ms",
+    "85ms"
+   ]
+  },
+  {
+   "text": "Run kubectl get pods -n staging to check the status.",
+   "spans": [
+    "kubectl get pods -n staging"
+   ]
+  },
+  {
+   "text": "Our revenue grew 12.5% in Q3 2026.",
+   "spans": [
+    "12.5%",
+    "Q3 2026"
+   ]
+  },
+  {
+   "text": "Set MAX_RETRY_COUNT to 3 in config.yaml.",
+   "spans": [
+    "MAX_RETRY_COUNT",
+    "3",
+    "config.yaml"
+   ]
+  },
+  {
+   "text": "The ticket JIRA-1042 is blocked by the API team.",
+   "spans": [
+    "JIRA-1042"
+   ]
+  },
+  {
+   "text": "Call me at +84 90 123 4567 if it is urgent.",
+   "spans": [
+    "+84 90 123 4567"
+   ]
+  },
+  {
+   "text": "TransTools 1.4.7 fixes the OCR delay.",
+   "spans": [
+    "TransTools 1.4.7",
+    "OCR"
+   ]
+  },
+  {
+   "text": "Use userId instead of user_id in the payload.",
+   "spans": [
+    "userId",
+    "user_id"
+   ]
+  },
+  {
+   "text": "Nguyen Van An will join the call on 12/10.",
+   "spans": [
+    "Nguyen Van An",
+    "12/10"
+   ]
+  },
+  {
+   "text": "The tag #release-notes has the details.",
+   "spans": [
+    "#release-notes"
+   ]
+  },
+  {
+   "text": "Open http://localhost:8080/admin and log in.",
+   "spans": [
+    "http://localhost:8080/admin"
+   ]
+  },
+  {
+   "text": "We moved the meeting to Tuesday, 9:30 AM.",
+   "spans": [
+    "9:30 AM"
+   ]
+  },
+  {
+   "text": "Check the file at ~/Library/Logs/TransTools.log for errors.",
+   "spans": [
+    "~/Library/Logs/TransTools.log"
+   ]
+  },
+  {
+   "text": "The model gpt-4o-mini costs less than claude-haiku.",
+   "spans": [
+    "gpt-4o-mini",
+    "claude-haiku"
+   ]
+  },
+  {
+   "text": "Mình đã gửi file rồi, please check it.",
+   "spans": [
+    "Mình đã gửi file rồi"
+   ]
+  },
+  {
+   "text": "The order total is 1,250,000 VND.",
+   "spans": [
+    "1,250,000 VND"
+   ]
+  }
+ ]
+}

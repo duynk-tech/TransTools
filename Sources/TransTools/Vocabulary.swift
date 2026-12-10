@@ -372,6 +372,8 @@ public enum GlobalHotkeyKind: String, CaseIterable, Identifiable, Sendable {
     case ocr = "HotkeyEnabled_OCR"
     /// ⌥M opens the Meeting panel under the menu bar icon (research R17).
     case openPanel = "HotkeyEnabled_OpenPanel"
+    /// ⌥G checks the selected English with underlines and a popover (spec 003).
+    case writing = "HotkeyEnabled_Writing"
 
     public var id: String { rawValue }
 }
@@ -382,6 +384,7 @@ private var gGlobalHotKeyGrammarRef: EventHotKeyRef?
 private var gGlobalHotKeyVIToENRef: EventHotKeyRef?
 private var gGlobalHotKeyOCRRef: EventHotKeyRef?
 private var gGlobalHotKeyOpenPanelRef: EventHotKeyRef?
+private var gGlobalHotKeyWritingRef: EventHotKeyRef?
 private var gEventHandlerRef: EventHandlerRef?
 
 private func carbonHotKeyCallback(
@@ -402,7 +405,10 @@ private func carbonHotKeyCallback(
     let hotKeyNumber = (status == noErr) ? hotKeyID.id : 1
 
     Task { @MainActor in
-        if hotKeyNumber == 6 {
+        if hotKeyNumber == 7 {
+            guard GlobalHotkeyManager.isHotkeyEnabled(.writing) else { return }
+            await WritingAssistantCoordinator.shared.trigger()
+        } else if hotKeyNumber == 6 {
             guard GlobalHotkeyManager.isHotkeyEnabled(.openPanel) else { return }
             PanelRouter.open(.meeting)
         } else if hotKeyNumber == 5 {
@@ -413,7 +419,8 @@ private func carbonHotKeyCallback(
             await GlobalHotkeyManager.shared.triggerVietnameseToEnglish()
         } else if hotKeyNumber == 3 {
             guard GlobalHotkeyManager.isHotkeyEnabled(.grammar) else { return }
-            GlobalHotkeyManager.shared.handleGrammarHotKeyTriggered()
+            // Option + F is part of the writing check: a polished version at the selection.
+            await WritingAssistantCoordinator.shared.trigger(polish: true)
         } else {
             guard GlobalHotkeyManager.isHotkeyEnabled(.translate) else { return }
             GlobalHotkeyManager.shared.handleHotKeyTriggered()
@@ -582,6 +589,13 @@ public final class GlobalHotkeyManager: ObservableObject {
                     GetApplicationEventTarget(), 0, &gGlobalHotKeyOpenPanelRef)
             }
 
+            if Self.isHotkeyEnabled(.writing) {
+                // Hotkey 7: Option + G - check the selected writing (underlines + popover).
+                RegisterEventHotKey(UInt32(kVK_ANSI_G), UInt32(optionKey),
+                    EventHotKeyID(signature: OSType(0x5452414E), id: 7),
+                    GetApplicationEventTarget(), 0, &gGlobalHotKeyWritingRef)
+            }
+
             isRegistered = true
         }
     }
@@ -610,6 +624,10 @@ public final class GlobalHotkeyManager: ObservableObject {
         if let ref = gGlobalHotKeyOpenPanelRef {
             UnregisterEventHotKey(ref)
             gGlobalHotKeyOpenPanelRef = nil
+        }
+        if let ref = gGlobalHotKeyWritingRef {
+            UnregisterEventHotKey(ref)
+            gGlobalHotKeyWritingRef = nil
         }
         if let handler = gEventHandlerRef {
             RemoveEventHandler(handler)
@@ -644,7 +662,7 @@ public final class GlobalHotkeyManager: ObservableObject {
     }
 
     /// Simulates ⌘C without losing the user's previous clipboard contents.
-    private func captureSelectedText(on pasteboard: NSPasteboard = .general) async -> String? {
+    func captureSelectedText(on pasteboard: NSPasteboard = .general) async -> String? {
         let snapshot = PasteboardSnapshot.capture(from: pasteboard)
         let initialChangeCount = pasteboard.changeCount
 
@@ -672,169 +690,34 @@ public final class GlobalHotkeyManager: ObservableObject {
         return copied
     }
 
+    /// Option + D / T: the translation opens in the popover at the selection.
     public func triggerSelectionTranslation() async {
-        let activeApp = NSWorkspace.shared.frontmostApplication
-        let appName = activeApp?.localizedName ?? ""
-        guard ensureAccessibilityTrusted(appName: appName, mode: "translate") else { return }
-
-        guard let cleanWord = await captureSelectedText() else {
-            // Prompt user
-            MeetingModel.shared?.showSpeechBubble(
-                word: "Mẹo nhỏ",
-                meaning: "Hãy bôi đen một từ hoặc đoạn văn bản bất kỳ, sau đó bấm Option + D hoặc Option + T để \(MascotIdentity.name) dịch nhé!",
-                context: "",
-                sourceApp: appName
-            )
-            return
-        }
-
-        replacementApp = activeApp
-        self.lastCapturedWord = cleanWord
-        self.lastSourceApp = appName
-
-        // Wake up Chip Chip immediately with loading state
-        MeetingModel.shared?.showBubbleLoading(word: cleanWord, sourceApp: appName)
-
-        // Determine language
-        let preferredTarget = MeetingModel.shared?.targetLanguage ?? .vietnamese
-        let detected = Self.detectSourceAndTarget(for: cleanWord, preferredTarget: preferredTarget)
-        let sourceLang = detected.source
-        let targetLang = detected.target
-        let domain = MeetingModel.shared?.domainSpecialty ?? .daily
-
-        // Translate & fetch phonetic in parallel
-        do {
-            async let phoneticTask: String = (sourceLang == .english && cleanWord.components(separatedBy: .whitespaces).count <= 2)
-                ? VocabularyManager.fetchPhonetic(for: cleanWord)
-                : ""
-
-            let translated: String
-            if AIRouter.isAnyModelReady,
-               let routed = try? await AITranslator.translateWithRouter(cleanWord, from: sourceLang, to: targetLang, domain: domain, task: .quick),
-               !routed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                translated = routed
-            } else {
-                translated = try await AITranslator.translate(cleanWord, from: sourceLang, to: targetLang, domain: domain, provider: .free, model: "", key: "")
-            }
-
-            let phonetic = await phoneticTask
-
-            self.lastCapturedMeaning = translated
-            MeetingModel.shared?.showSpeechBubble(
-                word: cleanWord,
-                meaning: translated,
-                phonetic: phonetic,
-                context: cleanWord.count > 40 ? "" : cleanWord,
-                sourceApp: appName
-            )
-
-            // Auto-pronounce single English words if enabled
-            if sourceLang == .english && cleanWord.components(separatedBy: .whitespaces).count <= 2 {
-                let autoPronounce = UserDefaults.standard.object(forKey: "VocabularyAutoPronounce") as? Bool ?? true
-                if autoPronounce {
-                    VocabularyManager.shared.speak(cleanWord)
-                }
-            }
-
-        } catch {
-            MeetingModel.shared?.showSpeechBubble(
-                word: cleanWord,
-                meaning: "Không thể kết nối dịch thuật. Vui lòng kiểm tra lại mạng hoặc cấu hình AI.",
-                context: "",
-                sourceApp: appName
-            )
-        }
+        await WritingAssistantCoordinator.shared.trigger(.translate(nil))
     }
 
-    // MARK: - Option + F: AI Grammar Correction & Polishing
+    /// Option + F: part of the writing check, a polished version at the selection.
     public func triggerGrammarFixAndPolish() async {
-        let activeApp = NSWorkspace.shared.frontmostApplication
-        let appName = activeApp?.localizedName ?? ""
-        guard ensureAccessibilityTrusted(appName: appName, mode: "grammar") else { return }
-
-        guard let cleanWord = await captureSelectedText() else {
-            MeetingModel.shared?.showSpeechBubble(
-                word: "Sửa lỗi tiếng Anh",
-                meaning: "Hãy bôi đen câu tiếng Anh rồi bấm Option + F để \(MascotIdentity.name) sửa ngữ pháp.",
-                context: "",
-                sourceApp: appName,
-                mode: "grammar"
-            )
-            return
-        }
-
-        replacementApp = activeApp
-        self.lastCapturedWord = cleanWord
-        self.lastSourceApp = appName
-
-        // Wake up Chip Chip with loading grammar mode
-        MeetingModel.shared?.showBubbleLoading(word: cleanWord, sourceApp: appName, mode: "grammar")
-
-        let domain = MeetingModel.shared?.domainSpecialty ?? .daily
-
-        do {
-            let polished = try await AITranslator.fixAndPolishEnglish(
-                cleanWord,
-                domain: domain
-            )
-
-            replacementApp = activeApp
-            self.lastCapturedMeaning = polished
-            MeetingModel.shared?.showSpeechBubble(
-                word: cleanWord,
-                meaning: polished,
-                phonetic: "",
-                context: "AI Polished · \(AIRouter.activeDescription(for: .quick))",
-                sourceApp: appName,
-                mode: "grammar", canReplace: true
-            )
-        } catch {
-            MeetingModel.shared?.showSpeechBubble(
-                word: cleanWord,
-                meaning: "Lỗi kết nối AI để sửa câu: \(error.localizedDescription)",
-                context: "",
-                sourceApp: appName,
-                mode: "grammar"
-            )
-        }
+        await WritingAssistantCoordinator.shared.trigger(.polish)
     }
 
+    /// Option + E: Vietnamese to English in the popover at the selection.
     public func triggerVietnameseToEnglish() async {
-        guard let model = MeetingModel.shared else { return }
-        let activeApp = NSWorkspace.shared.frontmostApplication
-        let appName = activeApp?.localizedName ?? ""
-        guard ensureAccessibilityTrusted(appName: appName, mode: "viToEn") else { return }
-
-        guard let text = await captureSelectedText() else {
-            model.showSpeechBubble(word: "Dịch VI → EN",
-                meaning: "Bôi đen câu tiếng Việt rồi bấm Option + E để dịch sang tiếng Anh.",
-                sourceApp: appName, mode: "viToEn")
-            return
-        }
-
-        replacementApp = activeApp
-        let domain = model.domainSpecialty
-        model.showBubbleLoading(word: text, sourceApp: appName, mode: "viToEn")
-        do {
-            let result = try await AITranslator.quickTranslateDetailed(text,
-                from: .vietnamese, to: .english, domain: domain)
-            let english = result.primary.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !english.isEmpty else { throw URLError(.cannotParseResponse) }
-            replacementApp = activeApp
-            model.showSpeechBubble(word: text, meaning: english,
-                context: domain.title, sourceApp: appName, mode: "viToEn", canReplace: true)
-        } catch {
-            model.showSpeechBubble(word: text,
-                meaning: "Không thể dịch. Kiểm tra mạng hoặc API key rồi thử lại.",
-                sourceApp: appName, mode: "viToEn")
-        }
+        await WritingAssistantCoordinator.shared.trigger(.translate(.english))
     }
 
     // MARK: - Simulate ⌘V để paste kết quả đè lại vào ô chat của ứng dụng trước đó
     public func pasteReplacementText(_ text: String) {
         guard MeetingModel.shared?.bubbleCanReplace == true,
-              AXIsProcessTrusted(),
-              let targetApp = replacementApp, !targetApp.isTerminated else { return }
+              let targetApp = replacementApp else { return }
+        guard paste(text, into: targetApp) else { return }
+        MeetingModel.shared?.hideSpeechBubble()
+    }
+
+    /// Brings `targetApp` forward and sends ⌘V with `text`, then restores the user's clipboard.
+    /// Returns false (clipboard untouched) when Accessibility is off or the app cannot be activated.
+    @discardableResult
+    func paste(_ text: String, into targetApp: NSRunningApplication) -> Bool {
+        guard AXIsProcessTrusted(), !targetApp.isTerminated else { return false }
         let pasteboard = NSPasteboard.general
         let snapshot = PasteboardSnapshot.capture(from: pasteboard)
         pasteboard.clearContents()
@@ -843,9 +726,8 @@ public final class GlobalHotkeyManager: ObservableObject {
 
         guard targetApp.activate(options: []) else {
             snapshot.restore(to: pasteboard)
-            return
+            return false
         }
-        MeetingModel.shared?.hideSpeechBubble()
 
         // Gửi phím ⌘V sau khi ứng dụng gốc nhận focus, sau đó khôi phục Clipboard gốc của người dùng
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
@@ -870,6 +752,7 @@ public final class GlobalHotkeyManager: ObservableObject {
                 }
             }
         }
+        return true
     }
 }
 

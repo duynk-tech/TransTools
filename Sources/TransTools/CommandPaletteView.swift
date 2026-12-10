@@ -136,11 +136,20 @@ final class CommandPaletteController: ObservableObject {
             CommandPaletteAction(
                 id: "hotkey.grammar",
                 title: "Sửa ngữ pháp & Làm mượt câu tiếng Anh",
-                subtitle: "Kiểm tra ngữ pháp tự nhiên qua AIRouter",
+                subtitle: "Bản sửa trọn đoạn hiện ngay tại chữ đang chọn",
                 category: .translation,
                 icon: "wand.and.stars",
                 shortcut: "⌥F",
                 keywords: ["grammar", "sua ngu phap", "polish", "viet lai"]
+            ),
+            CommandPaletteAction(
+                id: "hotkey.writing",
+                title: "Kiểm tra bài viết (Option + G)",
+                subtitle: "Gạch chân lỗi tiếng Anh và gợi ý từng chỗ sửa",
+                category: .translation,
+                icon: "text.badge.checkmark",
+                shortcut: "⌥G",
+                keywords: ["grammar", "grammarly", "kiem tra", "chinh ta", "ngu phap", "spelling", "writing"]
             ),
             CommandPaletteAction(
                 id: "hotkey.viToEn",
@@ -270,7 +279,9 @@ final class CommandPaletteController: ObservableObject {
         case "hotkey.selection":
             Task { await GlobalHotkeyManager.shared.triggerSelectionTranslation() }
         case "hotkey.grammar":
-            Task { await GlobalHotkeyManager.shared.triggerGrammarFixAndPolish() }
+            Task { await WritingAssistantCoordinator.shared.trigger(polish: true) }
+        case "hotkey.writing":
+            Task { await WritingAssistantCoordinator.shared.trigger() }
         case "hotkey.viToEn":
             Task { await GlobalHotkeyManager.shared.triggerVietnameseToEnglish() }
         case "system.ecoMode":

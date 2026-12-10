@@ -11,21 +11,23 @@ import AppKit
 /// border; "Reduce transparency" draws the tint solid.
 public struct GlassPanelBackground: View {
     public var cornerRadius: CGFloat
-    /// When set, the panel has a popover arrow on its top edge, its tip this far from the
-    /// leading edge (see `ArrowPanelShape`).
+    /// When set, the panel has a popover arrow on `arrowEdge`, its tip this far from the
+    /// leading edge (top/bottom) or the top edge (leading/trailing) (see `ArrowPanelShape`).
     public var arrowX: CGFloat?
+    public var arrowEdge: Edge
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
-    public init(cornerRadius: CGFloat = 14, arrowX: CGFloat? = nil) {
+    public init(cornerRadius: CGFloat = 14, arrowX: CGFloat? = nil, arrowEdge: Edge = .top) {
         self.cornerRadius = cornerRadius
         self.arrowX = arrowX
+        self.arrowEdge = arrowEdge
     }
 
     public var body: some View {
         if let arrowX {
-            layers(ArrowPanelShape(cornerRadius: cornerRadius, arrowX: arrowX))
+            layers(ArrowPanelShape(cornerRadius: cornerRadius, arrowX: arrowX, edge: arrowEdge))
         } else {
             layers(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         }
@@ -57,23 +59,44 @@ public struct GlassPanelBackground: View {
     }
 }
 
-/// A rounded panel with a small arrow on its top edge, like `NSPopover`, pointing up at the
-/// menu bar item that opened it. The top `arrowHeight` points of the frame hold only the arrow,
-/// so lay the content out below them.
+/// A rounded panel with a small arrow on one edge, like `NSPopover`: on the top edge it points up
+/// at the menu bar item that opened it. The `arrowHeight` points of the frame on that edge hold
+/// only the arrow, so lay the content out inside them.
 public struct ArrowPanelShape: InsettableShape {
     public static let arrowHeight: CGFloat = 9
     public static let arrowWidth: CGFloat = 24
     public var cornerRadius: CGFloat
-    /// The tip, from the leading edge; kept clear of the rounded corners.
+    /// The tip, from the leading edge (top/bottom arrows) or the top edge (leading/trailing
+    /// arrows); kept clear of the rounded corners.
     public var arrowX: CGFloat
+    public var edge: Edge
     private var insetAmount: CGFloat = 0
 
-    public init(cornerRadius: CGFloat, arrowX: CGFloat) {
+    public init(cornerRadius: CGFloat, arrowX: CGFloat, edge: Edge = .top) {
         self.cornerRadius = cornerRadius
         self.arrowX = arrowX
+        self.edge = edge
     }
 
     public func path(in rect: CGRect) -> Path {
+        // Other edges reuse the top-arrow path, flipped or transposed into place.
+        let transposed = CGRect(x: 0, y: 0, width: rect.height, height: rect.width)
+        switch edge {
+        case .top:
+            return topArrowPath(in: rect)
+        case .bottom:
+            return topArrowPath(in: rect)
+                .applying(CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: rect.minY + rect.maxY))
+        case .leading:
+            return topArrowPath(in: transposed)
+                .applying(CGAffineTransform(a: 0, b: 1, c: 1, d: 0, tx: rect.minX, ty: rect.minY))
+        case .trailing:
+            return topArrowPath(in: transposed)
+                .applying(CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: rect.maxX, ty: rect.minY))
+        }
+    }
+
+    private func topArrowPath(in rect: CGRect) -> Path {
         let r = rect.insetBy(dx: insetAmount, dy: insetAmount)
         let h = Self.arrowHeight, w = Self.arrowWidth
         let top = r.minY + h
