@@ -4,11 +4,14 @@ import AppKit
 /// Listen only while the orbit is open. Never consume the click meant for another app.
 struct MascotOutsideClickMonitor: NSViewRepresentable {
     let expanded: Bool
+    /// Whether a point in the view (AppKit coordinates) is on the open menu.
+    var contains: ((CGPoint, CGRect) -> Bool)? = nil
     let dismiss: () -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator() }
     func makeNSView(context: Context) -> NSView { NSView() }
     func updateNSView(_ view: NSView, context: Context) {
+        context.coordinator.contains = contains
         context.coordinator.update(view: view, expanded: expanded, dismiss: dismiss)
     }
     static func dismantleNSView(_ view: NSView, coordinator: Coordinator) { coordinator.stop() }
@@ -18,6 +21,7 @@ struct MascotOutsideClickMonitor: NSViewRepresentable {
         private var global: Any?
         private weak var view: NSView?
         private var dismiss: (() -> Void)?
+        var contains: ((CGPoint, CGRect) -> Bool)?
 
         func update(view: NSView, expanded: Bool, dismiss: @escaping () -> Void) {
             self.view = view
@@ -30,7 +34,8 @@ struct MascotOutsideClickMonitor: NSViewRepresentable {
                 let clickedInsideWheel: Bool
                 if event.window === window, let view = self.view {
                     let point = view.convert(event.locationInWindow, from: nil)
-                    clickedInsideWheel = MascotOutsideClickPolicy.contains(point, in: view.bounds)
+                    clickedInsideWheel = self.contains?(point, view.bounds)
+                        ?? MascotOutsideClickPolicy.contains(point, in: view.bounds)
                 } else {
                     clickedInsideWheel = false
                 }

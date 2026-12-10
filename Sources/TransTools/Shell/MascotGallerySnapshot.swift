@@ -18,11 +18,42 @@ enum MascotGallerySnapshot {
             try? png.write(to: folder.appendingPathComponent("mascot-\(species.rawValue).png"))
         }
         if let model {
-            let renderer = ImageRenderer(content: wheelSheet(model))
-            renderer.scale = 2
-            if let image = renderer.nsImage, let tiff = image.tiffRepresentation,
-               let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
-                try? png.write(to: folder.appendingPathComponent("wheel-layouts.png"))
+            for style in MascotMenuStyle.allCases {
+                let renderer = ImageRenderer(content: wheelSheet(model, style: style))
+                renderer.scale = 2
+                if let image = renderer.nsImage, let tiff = image.tiffRepresentation,
+                   let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
+                    try? png.write(to: folder.appendingPathComponent("wheel-\(style.rawValue).png"))
+                }
+            }
+            for scheme in [ColorScheme.light, .dark] {
+                let icons = HStack(spacing: 18) {
+                    ForEach([WritingIcon.Kind.fix, .rewrite, .translate, .auto], id: \.self) { kind in
+                        VStack(spacing: 10) {
+                            WritingIcon(kind: kind, size: 22).shadow(color: .black.opacity(0.2), radius: 2.5, y: 1)
+                            WritingIcon(kind: kind, size: 26)
+                            WritingIcon(kind: kind, size: 56)
+                        }
+                    }
+                }
+                .padding(24)
+                .background(scheme == .dark ? Color(white: 0.16) : Color(white: 0.96))
+                .environment(\.colorScheme, scheme)
+                let iconRenderer = ImageRenderer(content: icons)
+                iconRenderer.scale = 2
+                if let image = iconRenderer.nsImage, let tiff = image.tiffRepresentation,
+                   let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
+                    try? png.write(to: folder.appendingPathComponent("writing-icons-\(scheme == .dark ? "dark" : "light").png"))
+                }
+                let panel = MascotContextPanel(model: model) {}
+                    .background(scheme == .dark ? Color(white: 0.16) : Color(white: 0.96))
+                    .environment(\.colorScheme, scheme)
+                let renderer = ImageRenderer(content: panel)
+                renderer.scale = 2
+                if let image = renderer.nsImage, let tiff = image.tiffRepresentation,
+                   let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
+                    try? png.write(to: folder.appendingPathComponent("context-\(scheme == .dark ? "dark" : "light").png"))
+                }
             }
         }
         try? Data("done".utf8).write(to: folder.appendingPathComponent("done.txt"))
@@ -67,15 +98,16 @@ enum MascotGallerySnapshot {
         ("Giữa màn hình", CGPoint(x: 720, y: 450)),
         ("Mép dưới (Dock)", CGPoint(x: 720, y: 126)),
         ("Mép trái", CGPoint(x: 103, y: 450)),
+        ("Mép phải", CGPoint(x: 1337, y: 450)),
         ("Góc dưới trái", CGPoint(x: 103, y: 126)),
         ("Góc trên phải", CGPoint(x: 1337, y: 780)),
     ]
 
-    private static func wheelSheet(_ model: MeetingModel) -> some View {
+    private static func wheelSheet(_ model: MeetingModel, style: MascotMenuStyle) -> some View {
         HStack(alignment: .top, spacing: 18) {
             ForEach(wheelCases.indices, id: \.self) { i in
                 let center = wheelCases[i].1
-                let layout = MascotWheelLayout.make(groups: MascotFeatureWheel.groups, center: center, screen: screen)
+                let layout = MascotMenuGeometry.make(style: style, groups: MascotFeatureWheel.groups, center: center, screen: screen)
                 let size = layout.canvasSize
                 // The usable screen area in the canvas's own coordinates.
                 let area = CGRect(x: screen.minX - (center.x - size / 2), y: (center.y + size / 2) - screen.maxY,
@@ -87,11 +119,11 @@ enum MascotGallerySnapshot {
                             .frame(width: area.width, height: area.height)
                             .position(x: area.midX, y: area.midY)
                         CritterMascotView(species: .cat, size: 84, time: 0).offset(y: -4)
-                        MascotFeatureWheel(model: model, isPresented: .constant(true), layout: layout, startsExpanded: true)
+                        MascotFeatureWheel(model: model, isPresented: .constant(true), geometry: layout, startsExpanded: true)
                     }
                     .frame(width: size, height: size)
                     .clipped()
-                    Text("\(wheelCases[i].0) · \(layout.isFullRing ? "vòng tròn" : "hình quạt")\(layout.needsClamp ? " · đẩy vào" : "")")
+                    Text("\(style.title) · \(wheelCases[i].0)\(layout.needsClamp ? " · đẩy vào" : "")")
                         .font(.system(size: 13, weight: .semibold))
                 }
             }

@@ -1,27 +1,25 @@
 import SwiftUI
 import SharedCore
 
-/// Transparent desktop orbit around the mascot: colourful feature chips, grouped by colour
-/// with a gap between groups, and a caption above the mascot's head for the hovered chip.
-/// Near a screen edge the chips fan out into the screen instead (`MascotWheelLayout`).
-/// The hide-mascot button sits apart, under or beside the mascot. Animates only while
-/// opening, closing or hovering.
+/// The mascot's tools, opened by clicking it, in the style picked in Settings
+/// (`MascotMenuStyle`): a ring of round chips, a "D" column of labelled pills, one glass card
+/// with group headings, or a Dock-like fan of icons. Tools are grouped by colour; the hovered
+/// tool's hint shows above the mascot. Animates only while opening, closing or hovering.
 struct MascotFeatureWheel: View {
     @ObservedObject var model: MeetingModel
     @Binding var isPresented: Bool
-    var layout: MascotWheelLayout
+    var geometry: MascotMenuGeometry
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var expanded: Bool
     @State private var hoveredFeature: Int?
+    @State private var keyMonitor: Any?
 
-    init(model: MeetingModel, isPresented: Binding<Bool>, layout: MascotWheelLayout, startsExpanded: Bool = false) {
+    init(model: MeetingModel, isPresented: Binding<Bool>, geometry: MascotMenuGeometry, startsExpanded: Bool = false) {
         self.model = model
         self._isPresented = isPresented
-        self.layout = layout
+        self.geometry = geometry
         self._expanded = State(initialValue: startsExpanded)
     }
-
-    private let chipSize = MascotWheelLayout.chipSize
 
     private enum WheelItemKind {
         case meeting
@@ -41,12 +39,13 @@ struct MascotFeatureWheel: View {
         /// Top-leading → bottom-trailing gradient of the chip.
         let colors: [Color]
         let kind: WheelItemKind
+        var shortcut: String? = nil
     }
 
-    /// Item counts of the groups, in ring order: meeting, translation, learning, system.
+    /// Item counts of the groups, top to bottom: meeting, translation, learning, system.
     static let groups = [3, 4, 3, 1]
 
-    /// Clockwise from the top, one colour family per group.
+    /// Top to bottom, one colour family per group.
     private var items: [WheelItem] {
         [
             // Họp: mint and teal.
@@ -58,12 +57,12 @@ struct MascotFeatureWheel: View {
                 kind: .meeting
             ),
             WheelItem(title: "Bảng cuộc họp", hint: model.running ? "Đang nghe · xem phụ đề" : "Mở bảng dưới thanh menu", icon: "rectangle.on.rectangle",
-                      colors: [Self.rgb(0.26, 0.76, 0.76), Self.rgb(0.08, 0.50, 0.56)], kind: .meetingPanel),
+                      colors: [Self.rgb(0.26, 0.76, 0.76), Self.rgb(0.08, 0.50, 0.56)], kind: .meetingPanel, shortcut: "⌥M"),
             WheelItem(title: "Phụ đề", hint: "Bật / tắt phụ đề nổi", icon: "captions.bubble.fill",
                       colors: [Self.rgb(0.40, 0.84, 0.56), Self.rgb(0.14, 0.58, 0.38)], kind: .overlay),
             // Dịch: sky to indigo.
             WheelItem(title: "Chụp & Dịch", hint: "Quét OCR vùng màn hình", icon: "text.viewfinder",
-                      colors: [Self.rgb(0.22, 0.72, 0.98), Self.rgb(0.10, 0.48, 0.88)], kind: .ocr),
+                      colors: [Self.rgb(0.22, 0.72, 0.98), Self.rgb(0.10, 0.48, 0.88)], kind: .ocr, shortcut: "⌥S"),
             WheelItem(title: "Dịch Clipboard", hint: "Dịch ngay nội dung vừa copy", icon: "doc.on.clipboard.fill",
                       colors: [Self.rgb(0.38, 0.62, 1.0), Self.rgb(0.18, 0.38, 0.92)], kind: .clipboardTranslate),
             WheelItem(title: "Dịch nhanh", hint: "Gõ & dịch ngay cạnh mascot", icon: "character.bubble.fill",
@@ -105,15 +104,31 @@ struct MascotFeatureWheel: View {
     var body: some View {
         let list = items
         ZStack {
-            ForEach(list.indices, id: \.self) { index in
-                chip(list[index], index: index)
+            switch geometry.style {
+            case .ring, .letterD, .halfMoon:
+                if let chips = geometry.chips {
+                    ForEach(list.indices, id: \.self) { index in ringChip(list[index], index: index, layout: chips) }
+                    powerButton(at: chips.powerOffset)
+                }
+                caption(list)
+            case .fan:
+                if let fan = geometry.fan {
+                    ForEach(list.indices, id: \.self) { index in fanItem(list[index], index: index, layout: fan) }
+                    powerButton(at: fan.powerOffset)
+                }
+            case .card:
+                if let card = geometry.card { cardMenu(list, layout: card) }
+            case .grid:
+                if let panel = geometry.panel { gridMenu(list, layout: panel) }
+            case .dock:
+                if let panel = geometry.panel { dockBar(list, layout: panel) }
             }
-            powerButton
-            caption(list)
         }
-        .frame(width: layout.canvasSize, height: layout.canvasSize)
+        .frame(width: geometry.canvasSize, height: geometry.canvasSize)
         // Esc closes the wheel (contracts/shell-ui.md §7).
         .onExitCommand { close() }
+        .onAppear { startKeyboard() }
+        .onDisappear { stopKeyboard() }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Vòng công cụ \(MascotIdentity.name)")
         .task {
@@ -173,7 +188,9 @@ struct MascotFeatureWheel: View {
         }
     }
 
-    private func chip(_ item: WheelItem, index: Int) -> some View {
+    /// A round chip (styles `.ring`, `.letterD`, `.halfMoon`).
+    private func ringChip(_ item: WheelItem, index: Int, layout: MascotWheelLayout) -> some View {
+        let chipSize = MascotWheelLayout.chipSize
         let hovered = hoveredFeature == index
         let target = layout.chipOffsets.indices.contains(index) ? layout.chipOffsets[index] : .zero
         let theta = atan2(Double(target.y), Double(target.x))
@@ -228,8 +245,8 @@ struct MascotFeatureWheel: View {
             : .easeIn(duration: 0.09)), value: expanded)
     }
 
-    /// Small, quiet hide-mascot button apart from the ring.
-    private var powerButton: some View {
+    /// Small, quiet hide-mascot button apart from the tools.
+    private func powerButton(at offset: CGPoint) -> some View {
         let hovered = hoveredFeature == powerIndex
         let size = MascotWheelLayout.powerSize
         return Button { select(powerItem) } label: {
@@ -251,11 +268,360 @@ struct MascotFeatureWheel: View {
         .scaleEffect(hovered && !reduceMotion ? 1.12 : 1)
         .animation(reduceMotion ? nil : .spring(response: 0.26, dampingFraction: 0.66), value: hovered)
         .scaleEffect(expanded ? 1 : 0.5)
-        .offset(x: layout.powerOffset.x, y: layout.powerOffset.y)
+        .offset(x: offset.x, y: offset.y)
         .opacity(expanded ? 1 : 0)
         .animation(reduceMotion ? nil : (expanded
             ? .spring(response: 0.24, dampingFraction: 0.8).delay(0.12)
             : .easeIn(duration: 0.09)), value: expanded)
+    }
+
+    // MARK: - Fan
+
+    /// A rounded icon on the fan with its name in a glass label on the outer side (style `.fan`).
+    @ViewBuilder
+    private func fanItem(_ item: WheelItem, index: Int, layout: MascotFanLayout) -> some View {
+        let hovered = hoveredFeature == index
+        let target = layout.iconOffsets.indices.contains(index) ? layout.iconOffsets[index] : .zero
+        let size = MascotFanLayout.iconSize
+        let side: CGFloat = layout.opensRight ? 1 : -1
+        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        let progress: CGFloat = expanded || reduceMotion ? 1 : 0.15
+        let appear: Animation? = reduceMotion ? nil : (expanded
+            ? .spring(response: 0.32, dampingFraction: 0.78).delay(Double(index) * 0.02)
+            : .easeIn(duration: 0.09))
+
+        Button { select(item) } label: {
+            ZStack(alignment: .topTrailing) {
+                Image(systemName: item.icon)
+                    .font(.system(size: 15.5, weight: .bold))
+                    .foregroundStyle(Color.white)
+                    .symbolEffect(.bounce, options: .speed(1.4), value: !reduceMotion && hovered)
+                    .frame(width: size, height: size)
+                if showsLiveDot(item) {
+                    Circle().fill(Color.white).frame(width: 6, height: 6)
+                        .symbolEffect(.pulse, isActive: !reduceMotion)
+                        .padding(4)
+                }
+            }
+            .background(shape.fill(LinearGradient(colors: item.colors, startPoint: .topLeading, endPoint: .bottomTrailing)))
+            .overlay(shape.fill(LinearGradient(colors: [Color.white.opacity(0.3), .clear], startPoint: .top, endPoint: .center))
+                .allowsHitTesting(false))
+            .overlay(shape.strokeBorder(Color.white.opacity(0.3), lineWidth: 0.8))
+            .shadow(color: .black.opacity(hovered ? 0.28 : 0.16), radius: hovered ? 8 : 4, y: hovered ? 4 : 2)
+            .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .frame(width: size, height: size)
+        .accessibilityLabel(item.title)
+        .accessibilityHint(item.hint)
+        .help(item.hint)
+        .onContinuousHover(perform: hover(index))
+        .scaleEffect(hovered && !reduceMotion ? 1.14 : 1)
+        .animation(reduceMotion ? nil : .spring(response: 0.26, dampingFraction: 0.66), value: hovered)
+        .zIndex(hovered ? 2 : 1)
+        .scaleEffect(expanded ? 1 : 0.4)
+        .offset(x: target.x * progress, y: target.y * progress)
+        .opacity(expanded ? 1 : 0)
+        .animation(appear, value: expanded)
+
+        Button { select(item) } label: {
+            Text(item.title)
+                .font(.system(size: 12, weight: .semibold, design: .rounded))
+                .foregroundStyle(hovered ? Color.white : TransToolsSurface.glassText.color)
+                .lineLimit(1)
+                .padding(.horizontal, 10).padding(.vertical, 4.5)
+                .background {
+                    ZStack {
+                        GlassPanelBackground(cornerRadius: 11)
+                        Capsule(style: .continuous).fill(item.colors[1]).opacity(hovered ? 1 : 0)
+                    }
+                }
+                .fixedSize()
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .frame(width: MascotFanLayout.labelWidth, alignment: layout.opensRight ? .leading : .trailing)
+        .accessibilityHidden(true)
+        .onContinuousHover(perform: hover(index))
+        .zIndex(hovered ? 2 : 1)
+        .offset(x: (target.x + side * (size / 2 + MascotFanLayout.labelGap + MascotFanLayout.labelWidth / 2)) * progress,
+                y: target.y * progress)
+        .opacity(expanded ? 1 : 0)
+        .animation(appear, value: expanded)
+    }
+
+    // MARK: - Grid and Dock
+
+    /// The list plus the hide button, as the grid and Dock show it.
+    private func withPower(_ list: [WheelItem]) -> [(item: WheelItem, index: Int)] {
+        list.enumerated().map { ($0.element, $0.offset) } + [(powerItem, powerIndex)]
+    }
+
+    private func roundedIcon(_ item: WheelItem, size: CGFloat, hovered: Bool) -> some View {
+        let shape = RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
+        let isPower: Bool = { if case .power = item.kind { return true }; return false }()
+        return ZStack(alignment: .topTrailing) {
+            Image(systemName: item.icon)
+                .font(.system(size: size * 0.44, weight: .bold))
+                .foregroundStyle(isPower ? Self.rgb(0.90, 0.24, 0.28) : Color.white)
+                .symbolEffect(.bounce, options: .speed(1.4), value: !reduceMotion && hovered)
+                .frame(width: size, height: size)
+            if showsLiveDot(item) {
+                Circle().fill(Color.white).frame(width: 6, height: 6)
+                    .symbolEffect(.pulse, isActive: !reduceMotion)
+                    .padding(4)
+            }
+        }
+        .background(shape.fill(LinearGradient(colors: item.colors, startPoint: .topLeading, endPoint: .bottomTrailing)))
+        .overlay(shape.fill(LinearGradient(colors: [Color.white.opacity(0.3), .clear], startPoint: .top, endPoint: .center))
+            .allowsHitTesting(false))
+        .overlay(shape.strokeBorder(Color.white.opacity(0.3), lineWidth: 0.8))
+        .shadow(color: .black.opacity(hovered ? 0.26 : 0.12), radius: hovered ? 6 : 2.5, y: hovered ? 3 : 1)
+    }
+
+    /// A glass card of icons with their names, four to a row (style `.grid`).
+    private func gridMenu(_ list: [WheelItem], layout: MascotPanelLayout) -> some View {
+        let entries = withPower(list)
+        let cell = MascotPanelLayout.gridCell
+        return LazyVGrid(columns: Array(repeating: GridItem(.fixed(cell.width), spacing: 0), count: layout.columns), spacing: 0) {
+            ForEach(entries.indices, id: \.self) { i in
+                let entry = entries[i]
+                let hovered = hoveredFeature == entry.index
+                Button { select(entry.item) } label: {
+                    VStack(spacing: 5) {
+                        roundedIcon(entry.item, size: 38, hovered: hovered)
+                            .scaleEffect(hovered && !reduceMotion ? 1.1 : 1)
+                        Text(entry.index == powerIndex ? "Ẩn" : entry.item.title)
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(TransToolsSurface.glassText.color)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                            .frame(width: cell.width - 6)
+                    }
+                    .frame(width: cell.width, height: cell.height)
+                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(TransToolsSurface.glassText.color.opacity(hovered ? 0.08 : 0)))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(entry.item.hint)
+                .accessibilityLabel(entry.item.title)
+                .onContinuousHover(perform: hover(entry.index))
+                .animation(reduceMotion ? nil : .spring(response: 0.26, dampingFraction: 0.66), value: hovered)
+                .opacity(expanded ? 1 : 0)
+                .scaleEffect(expanded ? 1 : 0.7)
+                .animation(reduceMotion ? nil : (expanded
+                    ? .spring(response: 0.3, dampingFraction: 0.78).delay(Double(i) * 0.012)
+                    : .easeIn(duration: 0.09)), value: expanded)
+            }
+        }
+        .padding(MascotPanelLayout.gridPadding)
+        .frame(width: layout.size.width, height: layout.size.height)
+        .background(GlassPanelBackground(cornerRadius: 20))
+        .shadow(color: .black.opacity(0.18), radius: 18, y: 8)
+        .scaleEffect(expanded ? 1 : 0.92, anchor: layout.opensRight ? .leading : .trailing)
+        .opacity(expanded ? 1 : 0)
+        .offset(x: layout.offset.x, y: layout.offset.y)
+        .animation(reduceMotion ? nil : (expanded ? .spring(response: 0.28, dampingFraction: 0.86) : .easeIn(duration: 0.09)),
+                   value: expanded)
+    }
+
+    /// A glass bar of icons, the hovered one magnified with its name over it (style `.dock`).
+    private func dockBar(_ list: [WheelItem], layout: MascotPanelLayout) -> some View {
+        let entries = withPower(list)
+        let icon = MascotPanelLayout.dockIcon
+        return HStack(spacing: MascotPanelLayout.dockSpacing) {
+            ForEach(entries.indices, id: \.self) { i in
+                let entry = entries[i]
+                let hovered = hoveredFeature == entry.index
+                let near = hoveredFeature.map { abs(($0 == powerIndex ? entries.count - 1 : $0) - i) == 1 } ?? false
+                if entry.index == powerIndex {
+                    Rectangle().fill(TransToolsSurface.glassText.color.opacity(0.15)).frame(width: 1, height: icon * 0.7)
+                }
+                Button { select(entry.item) } label: {
+                    roundedIcon(entry.item, size: icon, hovered: hovered)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(entry.item.title)
+                .accessibilityHint(entry.item.hint)
+                .onContinuousHover(perform: hover(entry.index))
+                .overlay(alignment: .top) {
+                    if hovered {
+                        Text(entry.item.title)
+                            .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                            .foregroundStyle(TransToolsSurface.glassText.color)
+                            .fixedSize()
+                            .padding(.horizontal, 9).padding(.vertical, 4)
+                            .background(GlassPanelBackground(cornerRadius: 10))
+                            .offset(y: -34)
+                            .transition(.opacity)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .scaleEffect(reduceMotion ? 1 : (hovered ? 1.28 : (near ? 1.1 : 1)), anchor: .bottom)
+                .zIndex(hovered ? 2 : (near ? 1 : 0))
+                .animation(reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.7), value: hoveredFeature)
+                .offset(y: expanded || reduceMotion ? 0 : 14)
+                .opacity(expanded ? 1 : 0)
+                .animation(reduceMotion ? nil : (expanded
+                    ? .spring(response: 0.3, dampingFraction: 0.75).delay(Double(i) * 0.018)
+                    : .easeIn(duration: 0.09)), value: expanded)
+            }
+        }
+        .padding(MascotPanelLayout.dockPadding)
+        .frame(width: layout.size.width, height: layout.size.height)
+        .background(GlassPanelBackground(cornerRadius: 18))
+        .shadow(color: .black.opacity(0.16), radius: 16, y: 6)
+        .opacity(expanded ? 1 : 0)
+        .scaleEffect(expanded ? 1 : 0.94, anchor: layout.below ? .top : .bottom)
+        .offset(x: layout.offset.x, y: layout.offset.y)
+        .animation(reduceMotion ? nil : (expanded ? .spring(response: 0.28, dampingFraction: 0.86) : .easeIn(duration: 0.09)),
+                   value: expanded)
+    }
+
+    // MARK: - Card
+
+    private static let groupTitles = ["Cuộc họp", "Dịch", "Học"]
+
+    /// One glass card: a heading per group, a row per tool, settings and hide in the footer
+    /// (style `.card`).
+    private func cardMenu(_ list: [WheelItem], layout: MascotCardLayout) -> some View {
+        var sections: [(title: String, indices: [Int])] = []
+        var start = 0
+        for (g, count) in Self.groups.enumerated() {
+            sections.append((g < Self.groupTitles.count ? Self.groupTitles[g] : "", Array(start..<min(start + count, list.count))))
+            start += count
+        }
+        let footer = sections.popLast()?.indices ?? []
+
+        return VStack(alignment: .leading, spacing: 0) {
+            ForEach(sections.indices, id: \.self) { s in
+                Text(sections[s].title)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(TransToolsSurface.glassSecondaryText.color)
+                    .padding(.horizontal, 10)
+                    .frame(height: MascotCardLayout.headerHeight, alignment: .bottomLeading)
+                    .padding(.bottom, 0)
+                ForEach(sections[s].indices, id: \.self) { index in cardRow(list[index], index: index) }
+            }
+            Rectangle().fill(TransToolsSurface.glassText.color.opacity(0.1)).frame(height: 1).padding(.horizontal, 6).padding(.top, 6)
+            HStack(spacing: 4) {
+                ForEach(footer, id: \.self) { index in footerButton(list[index], index: index) }
+                Spacer(minLength: 0)
+                footerButton(powerItem, index: powerIndex)
+            }
+            .frame(height: MascotCardLayout.footerHeight - 7)
+        }
+        .padding(MascotCardLayout.padding)
+        .frame(width: layout.size.width, height: layout.size.height, alignment: .top)
+        .background(GlassPanelBackground(cornerRadius: 16))
+        .shadow(color: .black.opacity(0.18), radius: 18, y: 8)
+        .scaleEffect(expanded ? 1 : 0.9, anchor: layout.opensRight ? .leading : .trailing)
+        .opacity(expanded ? 1 : 0)
+        .offset(x: layout.offset.x + (expanded || reduceMotion ? 0 : (layout.opensRight ? -14 : 14)), y: layout.offset.y)
+        .animation(reduceMotion ? nil : (expanded ? .spring(response: 0.28, dampingFraction: 0.86) : .easeIn(duration: 0.09)),
+                   value: expanded)
+    }
+
+    private func cardRow(_ item: WheelItem, index: Int) -> some View {
+        let hovered = hoveredFeature == index
+        let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
+        return Button { select(item) } label: {
+            HStack(spacing: 9) {
+                ZStack {
+                    shape.fill(LinearGradient(colors: item.colors, startPoint: .topLeading, endPoint: .bottomTrailing))
+                    Image(systemName: item.icon)
+                        .font(.system(size: 10.5, weight: .bold))
+                        .foregroundStyle(Color.white)
+                }
+                .frame(width: 22, height: 22)
+                .overlay(shape.strokeBorder(Color.white.opacity(hovered ? 0.5 : 0.2), lineWidth: 0.6))
+                Text(item.title)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(hovered ? Color.white : TransToolsSurface.glassText.color)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                if showsLiveDot(item) {
+                    Circle().fill(hovered ? Color.white : Self.rgb(0.95, 0.30, 0.32)).frame(width: 7, height: 7)
+                        .symbolEffect(.pulse, isActive: !reduceMotion)
+                } else if let shortcut = item.shortcut {
+                    Text(shortcut)
+                        .font(.system(size: 11, weight: .medium).monospacedDigit())
+                        .foregroundStyle(hovered ? Color.white.opacity(0.85) : TransToolsSurface.glassSecondaryText.color)
+                }
+            }
+            .padding(.horizontal, 6)
+            .frame(height: MascotCardLayout.rowHeight)
+            .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(item.colors[1]).opacity(hovered ? 1 : 0))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(item.hint)
+        .accessibilityLabel(item.title)
+        .accessibilityHint(item.hint)
+        .onContinuousHover(perform: hover(index))
+    }
+
+    private func footerButton(_ item: WheelItem, index: Int) -> some View {
+        let hovered = hoveredFeature == index
+        let isPower: Bool = { if case .power = item.kind { return true }; return false }()
+        return Button { select(item) } label: {
+            HStack(spacing: 5) {
+                Image(systemName: item.icon).font(.system(size: 11, weight: .semibold))
+                Text(isPower ? "Ẩn \(MascotIdentity.name)" : item.title).font(.system(size: 12, weight: .medium)).lineLimit(1)
+            }
+            .foregroundStyle(isPower && hovered ? Self.rgb(0.90, 0.24, 0.28) : TransToolsSurface.glassSecondaryText.color)
+            .padding(.horizontal, 8).frame(height: 26)
+            .background(Capsule().fill(TransToolsSurface.glassText.color.opacity(hovered ? 0.1 : 0)))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .help(item.hint)
+        .accessibilityLabel(item.title)
+        .onContinuousHover(perform: hover(index))
+    }
+
+    // MARK: - Keyboard
+
+    /// Arrow keys move the highlight (a row at a time in the grid), Return or Space opens the
+    /// highlighted tool, Esc closes. The mascot panel takes key only while the menu is open.
+    private func startKeyboard() {
+        guard keyMonitor == nil, let panel = model.mascotWindow as? MascotPanel else { return }
+        panel.takesKeyboard = true
+        panel.makeKey()
+        let list = items
+        let count = list.count + 1  // tools plus the hide button
+        let rowStep = geometry.style == .grid ? (geometry.panel?.columns ?? 4) : 1
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            guard event.window === panel else { return event }
+            let current = hoveredFeature ?? -1
+            func move(_ step: Int) {
+                let start = current < 0 ? (step > 0 ? -1 : 0) : current
+                hoveredFeature = ((start + step) % count + count) % count
+            }
+            switch event.keyCode {
+            case 53: close(); return nil                                    // Esc
+            case 123: move(-1); return nil                                  // ←
+            case 124: move(1); return nil                                   // →
+            case 126: move(-rowStep); return nil                            // ↑
+            case 125: move(rowStep); return nil                             // ↓
+            case 36, 76, 49:                                                // Return, Enter, Space
+                guard let index = hoveredFeature else { move(1); return nil }
+                select(index == powerIndex ? powerItem : list[index])
+                return nil
+            default: return event
+            }
+        }
+    }
+
+    private func stopKeyboard() {
+        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+        keyMonitor = nil
+        if let panel = model.mascotWindow as? MascotPanel {
+            panel.takesKeyboard = false
+            if panel.isKeyWindow { panel.resignKey() }
+        }
     }
 
     // MARK: - Actions

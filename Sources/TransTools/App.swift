@@ -132,7 +132,7 @@ public enum MascotIdleActivity: String, CaseIterable, Identifiable {
     public var icon: String {
         switch self {
         case .writing: return "book.closed"
-        case .thinking: return "thought.bubble"
+        case .thinking: return "ellipsis.bubble"
         case .auto: return "sparkles"
         case .fishing: return "water.waves"
         case .sleeping: return "moon.zzz.fill"
@@ -631,6 +631,7 @@ enum AppPermissionType {
 
         MeetingModel.shared = self
         GlobalHotkeyManager.shared.registerHotkeys()
+        WritingSelectionButton.shared.refresh()
         checkAllPermissions()
 
         // 3. Tự động kiểm tra bản cập nhật mới sau 3 giây khởi động
@@ -1560,6 +1561,7 @@ enum AppPermissionType {
         let checkpointTitle = "Cuộc họp \(recordingSourceName) (\(formatter.string(from: started)))"
         checkpointTask = Task { [weak self] in
             var lastSaved: MeetingSession?
+            var reportedError: String?
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(2)) } catch { return }
                 guard let self, self.running, !self.finishingMeeting, self.session == token else { return }
@@ -1575,13 +1577,21 @@ enum AppPermissionType {
                     try await MeetingCheckpointStore.shared.write(snapshot, to: self.checkpointFileURL)
                     lastSaved = snapshot
                 } catch {
-                    self.storageError = "Chưa lưu được bản khôi phục cuộc họp: \(error.localizedDescription)"
+                    // Report a failure once per meeting: re-raising it every 2 s kept the
+                    // alert up and blocked the Meeting panel behind it.
+                    let message = "Chưa lưu được bản khôi phục cuộc họp: \(error.localizedDescription)"
+                    if reportedError != message {
+                        reportedError = message
+                        self.storageError = message
+                    }
                 }
             }
         }
     }
 
     private func recoverMeetingCheckpoint() {
+        // A journal without its base cannot be recovered; set it aside instead of failing here.
+        _ = try? MeetingCheckpointStore.setAsideOrphanJournal(for: checkpointFileURL)
         do {
             guard let recovered = try MeetingCheckpointStore.load(from: checkpointFileURL) else { return }
             let merged = MeetingCheckpointStore.merging(recovered, into: sessions)
@@ -2461,6 +2471,8 @@ final class MenuBarManager: NSObject, NSMenuDelegate {
                 button.sendAction(on: [.leftMouseDown, .rightMouseDown])
             }
             self.statusItem = item
+            // Now that the status item exists, move the panel under it.
+            DispatchQueue.main.async { [weak self] in self?.placePanel() }
         } else {
             statusItem?.length = 32
             if let button = statusItem?.button {
@@ -2561,6 +2573,10 @@ final class MenuBarManager: NSObject, NSMenuDelegate {
         }
         self.hostingController = hosting
         self.panel = panelWindow
+        // Hang it under the menu bar from the start: something other than the status item,
+        // such as a data alert, can reveal the panel before showPanel has placed it, and it
+        // then appeared at (0, 0), half off the bottom-left of the screen.
+        placePanel()
     }
 
     /// Sizes the panel to its content and hangs it from the status item, top edge on the menu bar.
@@ -3336,6 +3352,10 @@ enum MascotDragState {
 /// which stopped the avatar far from the top edge; MascotDragState.constrainedOrigin keeps
 /// the visible avatar on screen instead.
 final class MascotPanel: NSPanel {
+    /// True while the mascot's menu is open, so arrow keys, Return and Esc reach it. The panel
+    /// is non-activating: taking key does not bring Trans Tools to the front.
+    var takesKeyboard = false
+    override var canBecomeKey: Bool { takesKeyboard }
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
 }
 
@@ -4366,7 +4386,11 @@ struct FloatingMascotView: View {
     @State private var lastActiveDate = Date()
     @State private var spinStartTime: Date? = nil
     @State private var renderingVisible = true
-    @State private var wheelLayout = MascotWheelLayout.make(groups: MascotFeatureWheel.groups, center: .zero, screen: nil)
+    @State private var showContextPanel = false
+    @State private var mascotBounds: CGRect = .zero
+    @State private var contextAnchor: CGRect = .zero
+    @State private var contextEdge: Edge = .trailing
+    @State private var wheelLayout = MascotMenuGeometry.make(groups: MascotFeatureWheel.groups, center: .zero, screen: nil)
 
     private struct MascotMotionState {
         var bobY: CGFloat = 0
@@ -4867,7 +4891,7 @@ struct FloatingMascotView: View {
     var body: some View {
         ZStack {
             if showQuickMenu {
-                MascotFeatureWheel(model: model, isPresented: $model.isMascotQuickMenuPresented, layout: wheelLayout)
+                MascotFeatureWheel(model: model, isPresented: $model.isMascotQuickMenuPresented, geometry: wheelLayout)
                     .zIndex(1)
             }
             // Keep the same live mascot, pose, scenery and status when opening the orbit.
@@ -4877,8 +4901,15 @@ struct FloatingMascotView: View {
         }
         .frame(width: showQuickMenu ? wheelLayout.canvasSize : 190, height: showQuickMenu ? wheelLayout.canvasSize : 186)
         .coordinateSpace(name: "mascotCanvas")
-        .onPreferenceChange(MascotHeadBoundsKey.self) { bounds in model.updateMascotHeadBounds(bounds) }
-        .background(MascotOutsideClickMonitor(expanded: showQuickMenu) {
+        .onPreferenceChange(MascotHeadBoundsKey.self) { bounds in
+            model.updateMascotHeadBounds(bounds)
+            mascotBounds = bounds
+        }
+        .overlay(alignment: .topLeading) { contextPanelAnchor }
+        .background(MascotOutsideClickMonitor(expanded: showQuickMenu, contains: { [wheelLayout] point, bounds in
+            // AppKit's y grows upward; the layout's offsets grow downward from the centre.
+            wheelLayout.contains(CGPoint(x: point.x - bounds.midX, y: bounds.midY - point.y))
+        }) {
             showQuickMenu = false
         }.allowsHitTesting(false))
         .onDisappear {
@@ -4896,6 +4927,32 @@ struct FloatingMascotView: View {
         }
     }
 
+    /// An invisible box over the mascot as it was drawn when the right-click menu opened,
+    /// so the popover's arrow points at the mascot rather than its effects canvas.
+    private var contextPanelAnchor: some View {
+        Color.clear
+            .frame(width: max(contextAnchor.width, 1), height: max(contextAnchor.height, 1))
+            .allowsHitTesting(false)
+            .popover(isPresented: $showContextPanel, arrowEdge: contextEdge) {
+                MascotContextPanel(model: model) { showContextPanel = false }
+            }
+            .padding(.leading, max(contextAnchor.minX, 0))
+            .padding(.top, max(contextAnchor.minY, 0))
+    }
+
+    /// Opens the right-click menu beside the mascot, on the side with more room.
+    private func openContextPanel() {
+        let rect = mascotBounds.isEmpty ? CGRect(x: 47, y: 60, width: 96, height: 110) : mascotBounds
+        // The lower half of the avatar's box: its top holds room for the head's bubbles and
+        // the translation popup, so the middle of the whole box sits above the body.
+        contextAnchor = CGRect(x: rect.minX + rect.width * 0.25, y: rect.minY + rect.height * 0.55,
+                               width: rect.width * 0.5, height: rect.height * 0.35)
+        if let window = model.mascotWindow, let screen = window.screen ?? NSScreen.main {
+            contextEdge = window.frame.midX < screen.visibleFrame.midX ? .trailing : .leading
+        }
+        showContextPanel = true
+    }
+
     private func resizeLauncher(expanded: Bool) {
         guard let window = model.mascotWindow else { return }
         let old = window.frame
@@ -4908,7 +4965,7 @@ struct FloatingMascotView: View {
         if expanded {
             // Near an edge the chips fan out into the screen, so the mascot stays put.
             let screen = window.screen ?? NSScreen.main
-            let layout = MascotWheelLayout.make(groups: MascotFeatureWheel.groups, center: center, screen: screen?.visibleFrame)
+            let layout = MascotMenuGeometry.make(groups: MascotFeatureWheel.groups, center: center, screen: screen?.visibleFrame)
             wheelLayout = layout
             let size = layout.canvasSize
             frame = NSRect(x: center.x - size / 2, y: center.y - size / 2, width: size, height: size)
@@ -5014,9 +5071,10 @@ struct FloatingMascotView: View {
             lastActiveDate = Date()
             model.isMascotQuickMenuPresented.toggle()
         }
-        .contextMenu {
-            MascotContextMenuView(model: model)
-        }
+        .background(RightClickCatcher {
+            model.isMascotQuickMenuPresented = false
+            openContextPanel()
+        })
         .help("\(MascotIdentity.name): \(conversation.active ? "Đang trò chuyện AI với bạn" : (model.running ? "Đang ghi chép cuộc họp" : "Sẵn sàng hỗ trợ bạn"))")
     }
 }
@@ -5031,121 +5089,6 @@ private struct MascotCompanionHitShape: Shape {
     func path(in rect: CGRect) -> Path {
         if !expanded { return Path(rect) }
         return Path(ellipseIn: CGRect(x: rect.midX - 52, y: rect.maxY - 100, width: 104, height: 100))
-    }
-}
-
-// MARK: - Mascot Context Menu View
-
-struct MascotContextMenuView: View {
-    @ObservedObject var model: MeetingModel
-    @ObservedObject private var conversation = ConversationController.shared
-
-    var body: some View {
-        if conversation.active {
-            Button {
-                conversation.stop()
-            } label: {
-                Label("Dừng trò chuyện với AI", systemImage: "stop.circle.fill")
-            }
-
-            Button {
-                PanelRouter.open(.tool(.conversation, expanded: true), from: .mascot)
-            } label: {
-                Label("Mở cuộc trò chuyện", systemImage: "bubble.left.and.bubble.right.fill")
-            }
-
-            Divider()
-        }
-
-        Menu {
-            Picker("Hoạt cảnh \(MascotIdentity.name)", selection: $model.mascotIdleActivity) {
-                ForEach(MascotIdleActivity.allCases) { act in
-                    HStack {
-                        Image(systemName: act.icon)
-                        Text(act.title)
-                    }
-                    .tag(act)
-                }
-            }
-        } label: {
-            Label("Hoạt cảnh khi rảnh: \(model.mascotIdleActivity.shortTitle)", systemImage: model.mascotIdleActivity.icon)
-        }
-
-        Button {
-            SnowfallOverlay.shared.isEnabled.toggle()
-        } label: {
-            Label(SnowfallOverlay.shared.isEnabled ? "Tuyết rơi: Đang BẬT" : "Tuyết rơi: Đang TẮT",
-                  systemImage: SnowfallOverlay.shared.isEnabled ? "checkmark.circle.fill" : "snowflake")
-        }
-
-        Divider()
-
-        Button {
-            Task {
-                if model.running { await model.stop() }
-                else { await model.start() }
-            }
-        } label: {
-            Label(model.running ? "Tạm dừng dịch" : "Bắt đầu dịch", systemImage: model.running ? "stop.fill" : "play.fill")
-        }
-
-        Button {
-            model.toggleOverlay()
-        } label: {
-            Label(model.isOverlayVisible ? "Tắt phụ đề nổi" : "Bật phụ đề nổi", systemImage: model.isOverlayVisible ? "pip.exit" : "pip.enter")
-        }
-
-        Button {
-            PanelRouter.open(.meeting)
-        } label: {
-            Label("Mở bảng Cuộc họp", systemImage: "rectangle.topthird.inset.filled")
-        }
-
-        Menu {
-            Button("Dịch từ bôi đen · Option + D") {
-                Task { await GlobalHotkeyManager.shared.triggerSelectionTranslation() }
-            }
-            Button("Chụp & Dịch màn hình · Option + S") {
-                ScreenOCRService.shared.triggerScreenOCRTranslation()
-            }
-            Button("Dịch VI → EN · Option + E") {
-                Task { await GlobalHotkeyManager.shared.triggerVietnameseToEnglish() }
-            }
-            Button("Sửa ngữ pháp · Option + F") {
-                Task { await GlobalHotkeyManager.shared.triggerGrammarFixAndPolish() }
-            }
-            Button("Sổ từ vựng & Flashcards") {
-                model.selectedNotebookTab = 1
-                PanelRouter.open(.tool(.notebook, expanded: true), from: .mascot)
-            }
-            Divider()
-            Button("Đưa \(MascotIdentity.name) về góc thuận tiện") {
-                model.snapMascotToConvenientPosition()
-            }
-        } label: {
-            Label("Tiện ích \(MascotIdentity.name)", systemImage: "square.grid.2x2")
-        }
-
-        Button {
-            model.showAboutSheet = true
-            PanelRouter.open(.settings())
-        } label: {
-            Label("Giới thiệu Trans Tools", systemImage: "info.circle")
-        }
-
-        Divider()
-        Toggle(isOn: Binding(
-            get: { UserDefaults.standard.object(forKey: "MascotQuickSubtitleEnabled") as? Bool ?? true },
-            set: { UserDefaults.standard.set($0, forKey: "MascotQuickSubtitleEnabled"); model.mascotQuickSubtitle.refresh() }
-        )) {
-            Label("Phụ đề nhanh trên mascot", systemImage: "captions.bubble")
-        }
-
-        Button {
-            model.hideFloatingMascot()
-        } label: {
-            Label("Tạm biệt \(MascotIdentity.name)", systemImage: "power")
-        }
     }
 }
 
@@ -5883,7 +5826,11 @@ struct MascotQuickActionsPopover: View {
                     }
                     Button("Sửa ngữ pháp · Option + F") {
                         isPresented = false
-                        Task { await GlobalHotkeyManager.shared.triggerGrammarFixAndPolish() }
+                        Task { await WritingAssistantCoordinator.shared.trigger(polish: true) }
+                    }
+                    Button("Kiểm tra bài viết · Option + G") {
+                        isPresented = false
+                        Task { await WritingAssistantCoordinator.shared.trigger() }
                     }
                 }
                 Button {
@@ -8165,7 +8112,10 @@ struct AboutAppPopoverView: View {
                     ScreenOCRService.shared.triggerScreenOCRTranslation()
                 }
                 Button("Sửa ngữ pháp · Option + F") {
-                    Task { await GlobalHotkeyManager.shared.triggerGrammarFixAndPolish() }
+                    Task { await WritingAssistantCoordinator.shared.trigger(polish: true) }
+                }
+                Button("Kiểm tra bài viết · Option + G") {
+                    Task { await WritingAssistantCoordinator.shared.trigger() }
                 }
                 Button("Dịch VI → EN · Option + E") {
                     Task { await GlobalHotkeyManager.shared.triggerVietnameseToEnglish() }

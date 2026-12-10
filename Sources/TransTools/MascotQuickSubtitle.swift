@@ -197,13 +197,17 @@ private struct MascotQuickSubtitleView: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
                 FeatureIcon(symbol: "captions.bubble", color: .meeting, size: 20)
-                Text("Phụ đề nhanh").font(.system(size: 13, weight: .semibold)).foregroundStyle(ink)
-                HStack(spacing: 4) {
-                    if content.running { Circle().fill(TransToolsStatusColor.listening.color).frame(width: 6, height: 6) }
-                    Text(content.starting ? "Đang kết nối…" : (content.running ? "Đang nghe" : (content.caption == nil ? "Chưa bắt đầu" : "Đã dừng")))
-                }
-                .font(.system(size: 11)).foregroundStyle(secondaryInk)
-                Spacer()
+                    .overlay(alignment: .bottomTrailing) {
+                        if content.running {
+                            Circle().fill(TransToolsStatusColor.listening.color).frame(width: 7, height: 7)
+                                .overlay(Circle().stroke(Color.white, lineWidth: 1.2))
+                                .offset(x: 2, y: 2)
+                        }
+                    }
+                    .help(content.starting ? "Đang kết nối…" : (content.running ? "Phụ đề nhanh · Đang nghe" : "Phụ đề nhanh"))
+                QuickSubtitleLanguageChip(model: model, ink: ink, secondaryInk: secondaryInk)
+                QuickSubtitleModePicker(model: model, ink: ink, secondaryInk: secondaryInk)
+                Spacer(minLength: 4)
                 HStack(spacing: 2) {
                     Button(action: stop) { Image(systemName: content.running ? "stop.fill" : "play.fill").frame(width: 26, height: 26) }
                         .buttonStyle(MiniToolHUDIconButtonStyle(light: true))
@@ -310,6 +314,114 @@ private extension MascotQuickSubtitleView {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
         PanelAnnouncer.announce("Đã chép")
+    }
+}
+
+/// Which way the quick subtitle translates: a click swaps the pair, a right click picks either
+/// language. While only the transcript shows it names the spoken language alone.
+struct QuickSubtitleLanguageChip: View {
+    @ObservedObject var model: MeetingModel
+    var ink: Color
+    var secondaryInk: Color
+
+    var body: some View {
+        Button {
+            if model.subtitleMode != .originalOnly { swap() }
+        } label: {
+            HStack(spacing: 4) {
+                Text(model.sourceLanguage.shortName)
+                if model.subtitleMode != .originalOnly {
+                    Image(systemName: "arrow.left.arrow.right").font(.system(size: 8.5, weight: .bold)).foregroundStyle(secondaryInk)
+                    Text(model.targetLanguage.shortName)
+                }
+            }
+            .font(.system(size: 11, weight: .semibold, design: .rounded))
+            .foregroundStyle(ink)
+            .padding(.horizontal, 8)
+            .frame(height: 22)
+            .background(Capsule().fill(ink.opacity(0.08)))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .contextMenu {
+            Button("Đổi chiều  \(model.targetLanguage.shortName) → \(model.sourceLanguage.shortName)") { swap() }
+                .disabled(model.subtitleMode == .originalOnly)
+            Divider()
+            Picker("Ngôn ngữ nói", selection: Binding(
+                get: { model.sourceLanguage },
+                set: { lang in
+                    guard model.sourceLanguage != lang else { return }
+                    model.sourceLanguage = lang
+                    restartIfRunning()
+                })) {
+                ForEach(AppLanguage.allCases) { Text("\($0.flag) \($0.displayName)").tag($0) }
+            }
+            if model.subtitleMode != .originalOnly {
+                Picker("Dịch sang", selection: $model.targetLanguage) {
+                    ForEach(AppLanguage.allCases) { Text("\($0.flag) \($0.displayName)").tag($0) }
+                }
+            }
+        }
+        .help(model.subtitleMode == .originalOnly
+              ? "Ngôn ngữ nói. Bấm phải để chọn"
+              : "Bấm để đổi chiều dịch, bấm phải để chọn ngôn ngữ")
+        .accessibilityLabel("Ngôn ngữ \(model.sourceLanguage.displayName) sang \(model.targetLanguage.displayName)")
+    }
+
+    private func swap() {
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { model.swapLanguages() }
+        restartIfRunning()
+    }
+
+    private func restartIfRunning() {
+        if model.running { Task { await model.restartSpeechRecognition() } }
+    }
+}
+
+/// Song ngữ, only the translation, or only the transcript (no translating at all).
+struct QuickSubtitleModePicker: View {
+    @ObservedObject var model: MeetingModel
+    var ink: Color
+    var secondaryInk: Color
+    @Namespace private var selection
+
+    static let modes: [(SubtitleDisplayMode, String, String)] = [
+        (.bilingual, "Song ngữ", "Câu gốc và bản dịch"),
+        (.translationOnly, "Bản dịch", "Chỉ bản dịch"),
+        (.originalOnly, "Chép lời", "Chỉ chép lời nói, không dịch"),
+    ]
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(Self.modes, id: \.0) { mode, title, hint in
+                let selected = model.subtitleMode == mode
+                Button {
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) { model.subtitleMode = mode }
+                } label: {
+                    Text(title)
+                        .font(.system(size: 10.5, weight: selected ? .semibold : .medium))
+                        .foregroundStyle(selected ? Color.white : secondaryInk)
+                        .padding(.horizontal, 7)
+                        .frame(height: 20)
+                        .background {
+                            if selected {
+                                Capsule().fill(TransToolsTheme.accent)
+                                    .matchedGeometryEffect(id: "mode", in: selection)
+                            }
+                        }
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .help(hint)
+                .accessibilityLabel("Chế độ \(title)")
+                .accessibilityHint(hint)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+        .padding(1)
+        .background(Capsule().fill(ink.opacity(0.08)))
+        .fixedSize()
     }
 }
 

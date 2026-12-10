@@ -87,6 +87,7 @@ enum SettingsSection: Int, CaseIterable, Identifiable {
 struct SettingsDashboardView: View {
     @ObservedObject var model: MeetingModel
     @AppStorage(SnowfallOverlay.settingKey) private var snowfallEnabled = false
+    @AppStorage(MascotMenuStyle.defaultsKey) private var mascotMenuStyle = MascotMenuStyle.ring.rawValue
     private var activeSection: SettingsSection { SettingsSection(rawValue: model.activeSettingsSection) ?? .translation }
     @State private var hotkeyRevision = 0
     @State private var routerRevision = 0
@@ -304,7 +305,7 @@ struct SettingsDashboardView: View {
                 }
                 SettingsDivider()
                 SettingsToggleRow("Bật Trợ lý \(MascotIdentity.name) nổi trên màn hình",
-                                  subtitle: "\(MascotIdentity.name) sẽ đồng hành trên desktop, hiển thị bản dịch khi bôi đen Option + D và nhắc nhở cuộc họp.",
+                                  subtitle: "\(MascotIdentity.name) sẽ đồng hành trên desktop, và nhắc nhở cuộc họp.",
                                   isOn: Binding(get: { model.isFloatingMascotVisible },
                                                 set: { _ in model.toggleFloatingMascot() }))
                 SettingsDivider()
@@ -338,6 +339,22 @@ struct SettingsDashboardView: View {
                         }
                     }
                 }
+            }
+
+            SettingsGroup("Menu khi bấm \(MascotIdentity.name)", footer: "Kiểu menu hiện ra khi bấm vào \(MascotIdentity.name) trên màn hình.") {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 118), spacing: 10)], spacing: 10) {
+                    ForEach(MascotMenuStyle.allCases) { style in
+                        SettingsMascotCard(title: style.title, tagline: style.detail,
+                                           isSelected: (MascotMenuStyle(rawValue: mascotMenuStyle) ?? .ring) == style,
+                                           action: { mascotMenuStyle = style.rawValue }) {
+                            Image(systemName: style.symbol)
+                                .font(.system(size: 30, weight: .medium))
+                                .foregroundStyle(TransToolsTheme.accent)
+                                .frame(width: 72, height: 72)
+                        }
+                    }
+                }
+                .padding(12)
             }
 
             SettingsGroup("Trợ lý sức khỏe công thái học (Pomodoro)",
@@ -414,11 +431,15 @@ struct SettingsDashboardView: View {
                     SettingsDivider()
                 }
                 Group {
-                    hotkeyToggleRow(key: "Option + D / T", desc: "Dịch đoạn bôi đen (tự nhận diện đa ngôn ngữ, giữ nguyên Clipboard)", kind: .translate)
+                    hotkeyToggleRow(key: "Option + D / T", desc: "Dịch đoạn bôi đen, hiện ngay tại chữ đang chọn (tự nhận diện ngôn ngữ)", kind: .translate)
                     SettingsDivider()
-                    hotkeyToggleRow(key: "Option + F", desc: "Sửa lỗi ngữ pháp và viết lại tự nhiên câu tiếng Anh", kind: .grammar)
+                    hotkeyToggleRow(key: "Option + F", desc: "Sửa lỗi và làm mượt cả đoạn, hiện ngay tại chữ đang chọn", kind: .grammar)
                     SettingsDivider()
-                    hotkeyToggleRow(key: "Option + E", desc: "Dịch nhanh tiếng Việt sang tiếng Anh theo chuyên ngành", kind: .viToEn)
+                    hotkeyToggleRow(key: "Option + G", desc: "Kiểm tra bài viết: gạch chân lỗi và gợi ý từng chỗ sửa", kind: .writing)
+                    SettingsDivider()
+                    selectionButtonRow
+                    SettingsDivider()
+                    hotkeyToggleRow(key: "Option + E", desc: "Dịch tiếng Việt sang tiếng Anh ngay tại chữ đang chọn, thay vào được", kind: .viToEn)
                     SettingsDivider()
                     hotkeyToggleRow(key: "Option + S", desc: "Chụp chọn vùng màn hình OCR và dịch tức thì", kind: .ocr)
                     SettingsDivider()
@@ -486,6 +507,36 @@ struct SettingsDashboardView: View {
             }
             .frame(width: SettingsMetrics.trailingColumn, alignment: .trailing)
         }
+    }
+
+    /// The round button beside selected text that opens the writing check (like Grammarly).
+    private var selectionButtonRow: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "text.badge.checkmark")
+                .font(.system(size: 12, weight: .bold))
+                .foregroundStyle(.white)
+                .frame(width: 22, height: 22)
+                .background(Circle().fill(TransToolsTheme.accent))
+                .frame(width: 84, alignment: .leading)
+            Text("Hiện nút Trans Tools cạnh chữ bôi đen: sửa lỗi khi đang gõ tiếng Anh, dịch với chữ còn lại")
+                .font(.system(size: 13))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+            Toggle("Nút Trans Tools khi bôi đen", isOn: Binding(
+                get: { WritingSelectionButton.isEnabled },
+                set: { newValue in
+                    UserDefaults.standard.set(newValue, forKey: WritingSelectionButton.enabledKey)
+                    WritingSelectionButton.shared.refresh()
+                    hotkeyRevision += 1
+                }
+            ))
+            .labelsHidden()
+            .toggleStyle(.switch)
+            .controlSize(.small)
+        }
+        .padding(.horizontal, SettingsMetrics.rowInset)
+        .padding(.vertical, SettingsMetrics.rowVertical)
+        .frame(minHeight: SettingsMetrics.rowMinHeight)
     }
 
     private func hotkeyToggleRow(key: String, desc: String, kind: GlobalHotkeyKind) -> some View {
